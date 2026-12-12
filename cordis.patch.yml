@@ -1,0 +1,8 @@
+# dsh-session-gateway bundle layer.
+#
+# Inserts the host half of the gateway. The row id is the handle the profile's
+# patch layer can use to override the config block.
+- insert:
+    - id: dsh-session-gateway
+      name: 'dsh-session-gateway'
+      config: {}

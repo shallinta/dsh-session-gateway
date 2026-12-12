@@ -1,0 +1,65 @@
+{
+  "name": "dsh-session-gateway",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Expose existing DeepSeek Harness sessions to external agents through per-source authorization cards, over HTTP and MCP.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./mcp": "./mcp/gateway-mcp.mjs",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "bin": {
+    "dsh-gateway-mcp": "./mcp/gateway-mcp.mjs"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "mcp",
+    "skill",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "scripts",
+    "test"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "engines": {
+    "dsh": "^0.2.3-alpha.2"
+  },
+  "license": "MIT",
+  "author": "shallinta",
+  "repository": {
+    "type": "git",
+    "url": "git@github.com:shallinta/dsh-session-gateway.git"
+  },
+  "homepage": "https://github.com/shallinta/dsh-session-gateway",
+  "bugs": {
+    "url": "https://github.com/shallinta/dsh-session-gateway/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "mcp",
+    "session-gateway",
+    "agent"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

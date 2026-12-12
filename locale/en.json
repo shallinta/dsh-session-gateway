@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Session Gateway",
+    "description": "Let external agents communicate with your existing DSH sessions; configure authorized parties, reachable sessions, and allowed operations."
+  }
+}
