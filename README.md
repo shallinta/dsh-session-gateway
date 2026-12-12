@@ -146,7 +146,7 @@ export DSH_GATEWAY_TOKEN=dsg_...
 
 选中会话后可以配置：
 
-- **允许 steer**：允许外部 Agent 在父任务运行中插入补充输入。
+- **允许中途插话（steer）**：允许外部 Agent 在父任务运行中插入补充输入。
 - **审批**：`委托` 表示工具审批交给持有 `approvals:decide` 的来源决定，120 秒无决定回退 DSH 人工；`人工` 表示始终走 DSH 界面。
 - **同源在途上限**：同一个来源在这条会话里最多同时有几个未结束任务，默认 3。
 
@@ -199,7 +199,7 @@ curl -X POST \
   "$DSH_GATEWAY_URL/v1/sessions/<sessionId>/messages"
 ```
 
-要求会话授权打开「允许 steer」、父任务仍在运行、父回合还没结束。steer 任务返回自己的 taskId；它的 `completed` 只表示回执已经落进父回合，结果仍在父任务上，`result` 为 `null`。
+要求会话授权打开「允许中途插话」、父任务仍在运行、父回合还没结束。steer 任务返回自己的 taskId；它的 `completed` 只表示回执已经落进父回合，结果仍在父任务上，`result` 为 `null`。
 
 #### 委托审批
 
@@ -287,7 +287,7 @@ curl -N -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
 | 409 `session-source-busy` | 另一个来源占着队列 | 等对方任务结束再试 |
 | 409 `session-not-activatable` | 会话还没在 DSH 激活 | 先在 DSH 打开一次该会话 |
 | 409 `session-archived` | 会话已归档 | 取消归档或换会话 |
-| 403 `steer-disabled` | 这条会话授权没开 steer | 在卡片里打开「允许 steer」 |
+| 403 `steer-disabled` | 这条会话授权没开中途插话 | 在卡片里打开「允许中途插话」 |
 | 400 `parent-required` | steer 没给父任务 | 传 `parentTaskId` |
 | 409 `parent-invalid` / `parent-not-running` / `parent-turn-closed` | 父任务不属于这个来源/会话、还没运行，或回合已结束 | 等父任务运行，或改用 queue |
 | 409 `approval-not-pending` | 审批已被处理或过期 | 重新拉审批列表 |

@@ -146,7 +146,7 @@ Click **Add session** inside a card. The picker groups sessions by workspace in 
 
 Per session you can set:
 
-- **Allow steer**: let this source insert input while a parent task is running.
+- **Allow mid-turn input (steer)**: let this source insert input while a parent task is running.
 - **Approval**: `delegated` hands tool approvals to a source with `approvals:decide`; with no decision for 120 seconds it falls back to DSH's human approval. `human` always uses the DSH UI.
 - **Pending per source**: how many unfinished tasks one source may have in this session. Default 3.
 
@@ -199,7 +199,7 @@ curl -X POST \
   "$DSH_GATEWAY_URL/v1/sessions/<sessionId>/messages"
 ```
 
-The grant must allow steer, the parent must still be running, and its turn must still be open. The steer task has its own task id; `completed` only means the receipt landed in the parent turn. The result still belongs to the parent task, and `result` is `null`.
+The grant must allow mid-turn input (steer), the parent must still be running, and its turn must still be open. The steer task has its own task id; `completed` only means the receipt landed in the parent turn. The result still belongs to the parent task, and `result` is `null`.
 
 #### Delegated approvals
 
@@ -287,7 +287,7 @@ Tools:
 | 409 `session-source-busy` | Another source owns the queue | Wait until its tasks finish |
 | 409 `session-not-activatable` | The session is not activated in DSH | Open it once in DSH first |
 | 409 `session-archived` | The session is archived | Unarchive it or pick another session |
-| 403 `steer-disabled` | The session grant does not allow steer | Enable "Allow steer" on the card |
+| 403 `steer-disabled` | The session grant does not allow mid-turn input | Enable "Allow mid-turn input" on the card |
 | 400 `parent-required` | steer without a parent task | Pass `parentTaskId` |
 | 409 `parent-invalid` / `parent-not-running` / `parent-turn-closed` | The parent is not this source's running task, or its turn is closed | Wait for it to run, or use queue |
 | 409 `approval-not-pending` | The approval was already decided or expired | Re-list approvals |

@@ -120,7 +120,7 @@ MCP 工具与 HTTP 对应：
 
 ## steer
 
-只有会话授权打开「允许 steer」、父任务正在运行、父回合还没结束时，才能插入：
+只有会话授权打开「允许中途插话」、父任务正在运行、父回合还没结束时，才能插入：
 
 ```sh
 curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" -H "Content-Type: application/json" \
@@ -163,7 +163,7 @@ curl -N -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
 |---|---|---|
 | 401 `token-required` / `invalid-token` | 没给 token，或 token 无效、被撤销、过期 | 请用户在授权卡片里轮换 token，重新读 `.env` 文件 |
 | 403 `scope-required` | token 缺这项权限 | 请用户在这张卡片的 scope 里加上对应权限 |
-| 403 `steer-disabled` | 会话授权没开 steer | 请用户在卡片里打开「允许 steer」 |
+| 403 `steer-disabled` | 会话授权没开中途插话 | 请用户在卡片里打开「允许中途插话」 |
 | 400 `parent-required` | steer 没给父任务 | 传 `parentTaskId` |
 | 404 `session-not-authorized` | 这个来源没被授权访问该会话 | 请用户在这张卡片里「添加会话」 |
 | 404 `task-not-found` / `approval-not-found` | 没有这个任务/审批，或不属于这个来源 | 核对 id；不要拿别的来源的结果 |
