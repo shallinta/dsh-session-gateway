@@ -119,7 +119,7 @@ MCP 工具与 HTTP 对应：`gateway_me`、`gateway_sessions`、`gateway_send`�
 | 409 `session-not-activatable` | 会话还没在 DSH 里激活 | 请用户先在 DSH 打开一次该会话，再重试 |
 | 409 `session-archived` | 会话已归档 | 请用户取消归档，或换一个会话 |
 | 429 `rate-limited` / `too-many-failures` | 触发限流或认证失败退避 | 按响应里的时间退避，不要立刻重试 |
-| 501 `steer-not-implemented` / `not-implemented` | 当前网关版本还没开放这个能力（例如 steer） | 如实告诉用户；不要假装成功 |
+| 501 `not-implemented` | 当前网关版本还没开放这个能力 | 如实告诉用户；不要假装成功 |
 | `status: "unknown"` + `resend: false` | 证据不足，无法确认 | **绝不重发**，等用户或下次显式查询 |
 
 ## 规则

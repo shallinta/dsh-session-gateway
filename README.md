@@ -6,7 +6,7 @@
 
 外部 Agent 通过 HTTP 或 MCP 读取授权的会话、派发输入、按 taskId 等结果。你在插件页决定谁能连、能连哪些会话、能做什么，也可以随时撤销。
 
-> 当前版本 0.2.1：queue 派发与任务结算可用；steer 与委托审批尚未实现。
+> 当前版本 0.2.1：支持 queue 模式派发与任务结算。
 
 ## 作用
 
@@ -33,15 +33,14 @@ DSH 里的会话通常只给人在界面里用。这个插件补的是另一条�
 
 ### 当前限制
 
-- `steer` 投递尚未实现，返回 `501 steer-not-implemented`。只能 queue。
+- 派发目前只支持 queue 模式。
 - 审批方式字段已预留，但当前不接管 DSH 的审批请求；审批仍走 DSH 自己的界面。
 - 不创建会话，不接管子代理会话。
 - 依据 DSH 0.2.x 的内部接口实现，DSH 升级后可能需要适配。
 
-### 为什么 steer 和委托审批还没做
+### 为什么委托审批还没做
 
-- **steer**：底层接口支持 `mode: 'steer'`，但 steer 进入当前回合的下一步，不会像 queue 那样另起一个 turn。网关现在按 `requestId → rpcId → 自己的 turn → turn/end` 结算任务；直接套到 steer 上，可能把当前回合的结果算到这条 steer 上。先返回 `501`，等单独做一套结算和测试。
-- **委托审批**：审批请求是 DSH 的 pending remote event（`approval/request`），不在 prompt 的返回里。要接管它，得订阅事件、按来源路由、持久化待决状态，再把决定写回去。这是另一套授权面；当前只把审批方式记录在卡片上，审批仍走 DSH 界面。
+审批请求是 DSH 的 pending remote event（`approval/request`），不在 prompt 的返回里。要接管它，得订阅事件、按来源路由、持久化待决状态，再把决定写回去。这是另一套授权面；当前只把审批方式记录在卡片上，审批仍走 DSH 界面。
 
 ## 安装
 
@@ -49,27 +48,38 @@ DSH 里的会话通常只给人在界面里用。这个插件补的是另一条�
 
 - DSH 0.2.x（desktop / web profile）。
 - Node.js 20+（MCP 桥使用 fetch）。
-- 当前未发布 npm 包，从源码或本地目录安装。
+- npm 包尚未发布；发布后按下面的方式安装。未发布前，可在插件管理里选择本地目录。
 
-### 从源码安装
+### 在 DSH 会话里安装
 
-把代码放在 **`~/.dsh` 之外**的目录，例如 `~/src/dsh-session-gateway`：
+在 DSH 会话里发送：
 
-```sh
-git clone git@github.com:shallinta/dsh-session-gateway.git
-cd dsh-session-gateway
+```text
+安装 npm 包：
+请安装这个会话网关插件：dsh-session-gateway
 ```
 
-在 DSH 里安装 bundle：
+### 通过命令行
 
-- 插件管理 → 添加本地插件 → 选这个目录；或
-- 用 DSH 自带的 CLI：
-
-```sh
-dsh plugin --profile desktop add /absolute/path/to/dsh-session-gateway
+```bash
+dsh plugin add dsh-session-gateway
 ```
 
-安装后需要重载 profile 或重启 DSH。只切插件的 enabled 开关不保证重新执行 `apply`；ESM 模块有缓存。
+指定 profile：
+
+```bash
+dsh plugin --profile desktop add dsh-session-gateway
+```
+
+### 通过插件市场
+
+```bash
+dsh plugin add dshmarket
+```
+
+然后在 DSH 的插件页打开市场，搜索「DSH 会话网关」并安装。收录后即可找到。
+
+装好后左侧栏会出现「DSH 会话网关」入口；如果没有出现，重启 DSH，或者让模型检查插件状态。
 
 ### 验证
 
@@ -89,7 +99,7 @@ curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/me"
 
 | 内容 | 位置 |
 |---|---|
-| 插件代码 | 你 clone 的目录，例如 `~/src/dsh-session-gateway` |
+| 插件代码 | 你放置代码的目录，例如 `~/src/dsh-session-gateway` |
 | 运行状态、任务、日志 | `~/.dsh/session-gateway/` |
 | token 配置文件 | `~/.dsh/session-gateway/tokens/` |
 | Agent 技能 | `~/.agents/skills/dsh-session-gateway/` |
@@ -139,7 +149,6 @@ export DSH_GATEWAY_TOKEN=dsg_...
 
 选中会话后可以配置：
 
-- **允许 steer**：为后续版本预留，当前未生效。
 - **审批**：为后续版本预留，当前未生效。
 - **同源在途上限**：同一个来源在这条会话里最多同时有几个未结束任务，默认 3。
 
@@ -238,7 +247,6 @@ curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
 | 409 `session-archived` | 会话已归档 | 取消归档或换会话 |
 | 429 `source-queue-full` | 同源在途任务到上限 | 等已有任务结束 |
 | 429 `rate-limited` / `too-many-failures` | 限流或认证失败退避 | 退避后重试 |
-| 501 `steer-not-implemented` | steer 还没实现 | 改用 queue |
 
 ## 原理
 

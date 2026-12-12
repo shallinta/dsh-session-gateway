@@ -6,7 +6,7 @@ Expose **existing** DeepSeek Harness (DSH) sessions to external agents through a
 
 External agents can read authorized sessions, dispatch input, and wait for results over HTTP or MCP. You decide who can connect, which sessions they can reach, and what they can do — and you can revoke access at any time.
 
-> Version 0.2.1: queue dispatch and task settlement work; steer and delegated approvals are not implemented yet.
+> Version 0.2.1: supports queue-mode dispatch and task settlement.
 
 ## What it does
 
@@ -33,15 +33,14 @@ Not a good fit:
 
 ### Current limitations
 
-- `steer` delivery is not implemented; the API returns `501 steer-not-implemented`. Queue only.
+- Dispatch currently supports queue mode only.
 - The approval mode field is reserved. The gateway does not take over DSH approval requests yet; approvals still go through the DSH UI.
 - It does not create sessions or attach to subagent sessions.
 - It targets DSH 0.2.x internal APIs and may need adaptation after a DSH upgrade.
 
-### Why steer and delegated approvals are not implemented
+### Why delegated approvals are not implemented
 
-- **steer**: the underlying API accepts `mode: 'steer'`, but a steer message joins the current turn's next step instead of starting a new turn. The gateway settles tasks by `requestId → rpcId → its own turn → turn/end`; applying that directly to steer could attribute the running turn's result to the steer message. It returns `501` until it has its own settlement and tests.
-- **Delegated approvals**: approval requests are DSH pending remote events (`approval/request`), not part of the prompt response. Taking them over means subscribing to the events, routing them by source, persisting pending state, and writing the decision back. That is a separate authorization surface; today the card only records the approval mode and approvals still go through the DSH UI.
+Approval requests are DSH pending remote events (`approval/request`), not part of the prompt response. Taking them over means subscribing to the events, routing them by source, persisting pending state, and writing the decision back. That is a separate authorization surface; today the card only records the approval mode and approvals still go through the DSH UI.
 
 ## Install
 
@@ -49,27 +48,38 @@ Not a good fit:
 
 - DSH 0.2.x (desktop or web profile).
 - Node.js 20+ for the MCP bridge.
-- No npm release yet; install from source or a local directory.
+- The npm package is not published yet; the commands below apply once it is. Until then, install from a local directory in Plugin Manager.
 
-### From source
+### Install from a DSH session
 
-Keep the code **outside `~/.dsh`**, for example `~/src/dsh-session-gateway`:
+Send this in a DSH session:
 
-```sh
-git clone git@github.com:shallinta/dsh-session-gateway.git
-cd dsh-session-gateway
+```text
+Install the npm package:
+Please install the session gateway plugin: dsh-session-gateway
 ```
 
-Install the bundle in DSH:
+### Command line
 
-- Plugin Manager → add a local plugin → choose this directory; or
-- use the DSH CLI:
-
-```sh
-dsh plugin --profile desktop add /absolute/path/to/dsh-session-gateway
+```bash
+dsh plugin add dsh-session-gateway
 ```
 
-Reload the profile or restart DSH afterwards. Toggling the enabled switch alone does not guarantee a fresh `apply`; ESM modules are cached.
+With an explicit profile:
+
+```bash
+dsh plugin --profile desktop add dsh-session-gateway
+```
+
+### Plugin market
+
+```bash
+dsh plugin add dshmarket
+```
+
+Then open the market in DSH's plugin page, search for "DSH Session Gateway", and install it once listed.
+
+After installation, a "DSH Session Gateway" entry appears in the sidebar. If it does not, restart DSH or ask the model to check the plugin status.
 
 ### Verify
 
@@ -89,7 +99,7 @@ Code and runtime data are separate:
 
 | Content | Location |
 |---|---|
-| Plugin code | the directory you cloned, e.g. `~/src/dsh-session-gateway` |
+| Plugin code | the directory where you put the plugin code, e.g. `~/src/dsh-session-gateway` |
 | Runtime state, tasks, logs | `~/.dsh/session-gateway/` |
 | Token config files | `~/.dsh/session-gateway/tokens/` |
 | Agent skill | `~/.agents/skills/dsh-session-gateway/` |
@@ -139,7 +149,6 @@ Click **Add session** inside a card. The picker groups sessions by workspace in 
 
 Per session you can set:
 
-- **Allow steer**: reserved for a later version; currently has no effect.
 - **Approval**: reserved for a later version; currently has no effect.
 - **Pending per source**: how many unfinished tasks one source may have in this session. Default 3.
 
@@ -238,7 +247,6 @@ Tools:
 | 409 `session-archived` | The session is archived | Unarchive it or pick another session |
 | 429 `source-queue-full` | Per-source pending cap reached | Wait for existing tasks |
 | 429 `rate-limited` / `too-many-failures` | Rate limited or auth backoff | Back off and retry |
-| 501 `steer-not-implemented` | Steer is not implemented | Use queue |
 
 ## How it works
 
