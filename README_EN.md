@@ -1,5 +1,7 @@
 # DSH Session Gateway
 
+[中文](README.md) | English
+
 Expose **existing** DeepSeek Harness (DSH) sessions to external agents through authorization cards.
 
 External agents can read authorized sessions, dispatch input, and wait for results over HTTP or MCP. You decide who can connect, which sessions they can reach, and what they can do — and you can revoke access at any time.
@@ -36,149 +38,10 @@ Not a good fit:
 - It does not create sessions or attach to subagent sessions.
 - It targets DSH 0.2.x internal APIs and may need adaptation after a DSH upgrade.
 
-## Usage
+### Why steer and delegated approvals are not implemented
 
-### 1. Create an authorization card
-
-Open **Settings → DSH Session Gateway**, or the sidebar entry with the same name.
-
-Click **New authorization** and fill in:
-
-- **Source name**, for example `Codex Desktop`.
-- **Description**, optional, to tell sources apart.
-- **TTL (hours)**, blank means never expires.
-- **Scopes**: read sessions, dispatch input, read tasks, approval decisions.
-
-The raw token is shown once. A config file is created as well:
-
-```
-~/.dsh/session-gateway/tokens/dsh-gateway-<source>-<suffix>.env
-```
-
-It contains one line:
-
-```sh
-export DSH_GATEWAY_TOKEN=dsg_...
-```
-
-The card's **Copy config file name** button copies the file name; hover to see the full name. Read the token from that file instead of pasting it into a chat.
-
-### 2. Authorize sessions
-
-Click **Add session** inside a card. The picker groups sessions by workspace in tabs. Archived and blank sessions are hidden.
-
-Per session you can set:
-
-- **Allow steer**: reserved for a later version; currently has no effect.
-- **Approval**: reserved for a later version; currently has no effect.
-- **Pending per source**: how many unfinished tasks one source may have in this session. Default 3.
-
-### 3. HTTP
-
-Get the address from **Service info**, or read `~/.dsh/session-gateway/endpoint.json`:
-
-```sh
-. ~/.dsh/session-gateway/tokens/<file>.env
-export DSH_GATEWAY_URL="$(node -e 'const e=require(process.env.HOME+"/.dsh/session-gateway/endpoint.json");process.stdout.write(e.origin+e.api)')"
-```
-
-Read the source and authorized sessions:
-
-```sh
-curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/me"
-curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/sessions"
-```
-
-Dispatch input:
-
-```sh
-curl -X POST \
-  -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"text":"Continue with step 3","deliver":"queue"}' \
-  "$DSH_GATEWAY_URL/v1/sessions/<sessionId>/messages"
-```
-
-The response is `202` with a `taskId`. Wait for the result:
-
-```sh
-curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
-  "$DSH_GATEWAY_URL/v1/tasks/<taskId>?wait=true&timeoutMs=60000"
-```
-
-Only `completed` counts as success. `failed` carries `error`; `unknown` carries `resend: false` — do not resend.
-
-### 4. MCP
-
-Add a stdio server to your MCP client:
-
-```json
-{
-  "mcpServers": {
-    "dsh-session-gateway": {
-      "command": "node",
-      "args": ["/absolute/path/to/dsh-session-gateway/mcp/gateway-mcp.mjs"],
-      "env": {
-        "DSH_GATEWAY_URL": "http://127.0.0.1:<port>/api/session-gateway",
-        "DSH_GATEWAY_TOKEN": "<value read from the .env file>"
-      }
-    }
-  }
-}
-```
-
-Or let a wrapper read the file on each start, so the token is not copied again:
-
-```json
-{
-  "mcpServers": {
-    "dsh-session-gateway": {
-      "command": "/bin/sh",
-      "args": [
-        "-c",
-        ". \"$HOME/.dsh/session-gateway/tokens/<file>\" && exec node \"/absolute/path/to/dsh-session-gateway/mcp/gateway-mcp.mjs\""
-      ],
-      "env": {
-        "DSH_GATEWAY_URL": "http://127.0.0.1:<port>/api/session-gateway"
-      }
-    }
-  }
-}
-```
-
-Tools:
-
-| Tool | Purpose |
-|---|---|
-| `gateway_me` | Current source and scopes |
-| `gateway_sessions` | Authorized sessions |
-| `gateway_send` | Dispatch input, returns a task id; `wait: true` waits for the turn |
-| `gateway_task` | Read a task by id; supports `wait` |
-
-### 5. Install the agent skill
-
-**Install skill** in the service module writes the bundled skill to:
-
-```
-~/.agents/skills/dsh-session-gateway/SKILL.md
-```
-
-That is the shared agent-skill directory; other agent apps can discover it. When the plugin version changes, the button becomes **Update skill**.
-
-### 6. Errors
-
-| Response | Meaning | Action |
-|---|---|---|
-| 401 `token-required` / `invalid-token` | Missing, invalid, revoked, or expired token | Rotate the token on the card and re-read the `.env` file |
-| 403 `scope-required` | Token lacks a scope | Add the scope to the card |
-| 404 `session-not-authorized` | This source is not authorized for that session | Add the session on the card |
-| 404 `task-not-found` | No such task, or it belongs to another source | Check the task id |
-| 409 `session-source-busy` | Another source owns the queue | Wait until its tasks finish |
-| 409 `session-not-activatable` | The session is not activated in DSH | Open it once in DSH first |
-| 409 `session-archived` | The session is archived | Unarchive it or pick another session |
-| 429 `source-queue-full` | Per-source pending cap reached | Wait for existing tasks |
-| 429 `rate-limited` / `too-many-failures` | Rate limited or auth backoff | Back off and retry |
-| 501 `steer-not-implemented` | Steer is not implemented | Use queue |
+- **steer**: the underlying API accepts `mode: 'steer'`, but a steer message joins the current turn's next step instead of starting a new turn. The gateway settles tasks by `requestId → rpcId → its own turn → turn/end`; applying that directly to steer could attribute the running turn's result to the steer message. It returns `501` until it has its own settlement and tests.
+- **Delegated approvals**: approval requests are DSH pending remote events (`approval/request`), not part of the prompt response. Taking them over means subscribing to the events, routing them by source, persisting pending state, and writing the decision back. That is a separate authorization surface; today the card only records the approval mode and approvals still go through the DSH UI.
 
 ## Install
 
@@ -233,11 +96,155 @@ Code and runtime data are separate:
 
 Override the state directory with `DSH_SESSION_GATEWAY_DIR`. The repository contains no user data; `.gitignore` excludes `.env`, logs, and `node_modules`.
 
+## Usage
+
+### 1. Install the agent skill
+
+**Install skill** in the service module writes the bundled skill to:
+
+```
+~/.agents/skills/dsh-session-gateway/SKILL.md
+```
+
+That is the shared agent-skill directory; other agent apps can discover it. When the plugin version changes, the button becomes **Update skill**.
+
+### 2. Create an authorization card
+
+Open **Settings → DSH Session Gateway**, or the sidebar entry with the same name.
+
+Click **New authorization** and fill in:
+
+- **Source name**, for example `Codex Desktop`.
+- **Description**, optional, to tell sources apart.
+- **TTL (hours)**, blank means never expires.
+- **Scopes**: read sessions, dispatch input, read tasks, approval decisions.
+
+The raw token is shown once. A config file is created as well:
+
+```
+~/.dsh/session-gateway/tokens/dsh-gateway-<source>-<suffix>.env
+```
+
+It contains one line:
+
+```sh
+export DSH_GATEWAY_TOKEN=dsg_...
+```
+
+The card's **Copy config file name** button copies the file name; hover to see the full name. Read the token from that file instead of pasting it into a chat.
+
+### 3. Authorize sessions
+
+Click **Add session** inside a card. The picker groups sessions by workspace in tabs. Archived and blank sessions are hidden.
+
+Per session you can set:
+
+- **Allow steer**: reserved for a later version; currently has no effect.
+- **Approval**: reserved for a later version; currently has no effect.
+- **Pending per source**: how many unfinished tasks one source may have in this session. Default 3.
+
+### 4. HTTP
+
+Get the address from **Service info**, or read `~/.dsh/session-gateway/endpoint.json`:
+
+```sh
+. ~/.dsh/session-gateway/tokens/<file>.env
+export DSH_GATEWAY_URL="$(node -e 'const e=require(process.env.HOME+"/.dsh/session-gateway/endpoint.json");process.stdout.write(e.origin+e.api)')"
+```
+
+Read the source and authorized sessions:
+
+```sh
+curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/me"
+curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/sessions"
+```
+
+Dispatch input:
+
+```sh
+curl -X POST \
+  -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"text":"Continue with step 3","deliver":"queue"}' \
+  "$DSH_GATEWAY_URL/v1/sessions/<sessionId>/messages"
+```
+
+The response is `202` with a `taskId`. Wait for the result:
+
+```sh
+curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
+  "$DSH_GATEWAY_URL/v1/tasks/<taskId>?wait=true&timeoutMs=60000"
+```
+
+Only `completed` counts as success. `failed` carries `error`; `unknown` carries `resend: false` — do not resend.
+
+### 5. MCP
+
+Add a stdio server to your MCP client:
+
+```json
+{
+  "mcpServers": {
+    "dsh-session-gateway": {
+      "command": "node",
+      "args": ["/absolute/path/to/dsh-session-gateway/mcp/gateway-mcp.mjs"],
+      "env": {
+        "DSH_GATEWAY_URL": "http://127.0.0.1:<port>/api/session-gateway",
+        "DSH_GATEWAY_TOKEN": "<value read from the .env file>"
+      }
+    }
+  }
+}
+```
+
+Or let a wrapper read the file on each start, so the token is not copied again:
+
+```json
+{
+  "mcpServers": {
+    "dsh-session-gateway": {
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        ". \"$HOME/.dsh/session-gateway/tokens/<file>\" && exec node \"/absolute/path/to/dsh-session-gateway/mcp/gateway-mcp.mjs\""
+      ],
+      "env": {
+        "DSH_GATEWAY_URL": "http://127.0.0.1:<port>/api/session-gateway"
+      }
+    }
+  }
+}
+```
+
+Tools:
+
+| Tool | Purpose |
+|---|---|
+| `gateway_me` | Current source and scopes |
+| `gateway_sessions` | Authorized sessions |
+| `gateway_send` | Dispatch input, returns a task id; `wait: true` waits for the turn |
+| `gateway_task` | Read a task by id; supports `wait` |
+
+### 6. Errors
+
+| Response | Meaning | Action |
+|---|---|---|
+| 401 `token-required` / `invalid-token` | Missing, invalid, revoked, or expired token | Rotate the token on the card and re-read the `.env` file |
+| 403 `scope-required` | Token lacks a scope | Add the scope to the card |
+| 404 `session-not-authorized` | This source is not authorized for that session | Add the session on the card |
+| 404 `task-not-found` | No such task, or it belongs to another source | Check the task id |
+| 409 `session-source-busy` | Another source owns the queue | Wait until its tasks finish |
+| 409 `session-not-activatable` | The session is not activated in DSH | Open it once in DSH first |
+| 409 `session-archived` | The session is archived | Unarchive it or pick another session |
+| 429 `source-queue-full` | Per-source pending cap reached | Wait for existing tasks |
+| 429 `rate-limited` / `too-many-failures` | Rate limited or auth backoff | Back off and retry |
+| 501 `steer-not-implemented` | Steer is not implemented | Use queue |
+
 ## How it works
 
 ### Pieces
 
-- **Host plugin** (`index.js` + `lib/`): rides DSH's `webServer`, serves the admin and v1 APIs, and calls `sessionController.prompt()`, `sessionQuery.readSession()`, and other host services in-process.
+- **Host plugin** (`index.js` + `lib/`): rides DSH's `webServer`, serves the admin and v1 APIs, and calls DSH's `sessionController` service (`@deepseek-ai/dsh-api-session-controller`), `sessionQuery.readSession()`, and other host services in-process.
 - **Client plugin** (`client.js`): the settings page and sidebar panel that manage cards, session grants, and connection records.
 - **MCP bridge** (`mcp/gateway-mcp.mjs`): a zero-dependency stdio process that forwards MCP tool calls to the same HTTP API.
 - **Agent skill** (`skill/`): installed into `~/.agents/skills` for external agents.

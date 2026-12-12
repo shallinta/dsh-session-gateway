@@ -1,5 +1,7 @@
 # DSH 会话网关
 
+[English](README_EN.md) | 中文
+
 把 DeepSeek Harness（DSH）里**已有的会话**，按授权卡片开放给外部 Agent。
 
 外部 Agent 通过 HTTP 或 MCP 读取授权的会话、派发输入、按 taskId 等结果。你在插件页决定谁能连、能连哪些会话、能做什么，也可以随时撤销。
@@ -36,149 +38,10 @@ DSH 里的会话通常只给人在界面里用。这个插件补的是另一条�
 - 不创建会话，不接管子代理会话。
 - 依据 DSH 0.2.x 的内部接口实现，DSH 升级后可能需要适配。
 
-## 用法
+### 为什么 steer 和委托审批还没做
 
-### 1. 建授权卡片
-
-打开「设置 → DSH 会话网关」，或点侧边栏的「DSH 会话网关」。
-
-点「新建授权」，填：
-
-- **来源名称**：这个来源叫什么，例如 `Codex 桌面`。
-- **描述**：可选，用来区分来源。
-- **有效期**：token 多少小时后过期，留空永久。
-- **权限范围**：读会话、派发输入、读任务、审批决定。
-
-创建后会显示一次 token 原文。同时生成一个配置文件：
-
-```
-~/.dsh/session-gateway/tokens/dsh-gateway-<来源名>-<后缀>.env
-```
-
-内容是一行：
-
-```sh
-export DSH_GATEWAY_TOKEN=dsg_...
-```
-
-卡片上的「复制配置文件名」按钮只复制文件名，悬浮可看全名。真正需要 token 时读这个文件即可，不用在聊天里传。
-
-### 2. 授权会话
-
-在卡片里点「添加会话」。选择器按工作区分 tab，已归档和空白会话不会出现。
-
-选中会话后可以配置：
-
-- **允许 steer**：为后续版本预留，当前未生效。
-- **审批**：为后续版本预留，当前未生效。
-- **同源在途上限**：同一个来源在这条会话里最多同时有几个未结束任务，默认 3。
-
-### 3. HTTP
-
-先从页面「服务信息」拿到地址，或读 `~/.dsh/session-gateway/endpoint.json`：
-
-```sh
-. ~/.dsh/session-gateway/tokens/<文件名>.env
-export DSH_GATEWAY_URL="$(node -e 'const e=require(process.env.HOME+"/.dsh/session-gateway/endpoint.json");process.stdout.write(e.origin+e.api)')"
-```
-
-读来源和授权会话：
-
-```sh
-curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/me"
-curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/sessions"
-```
-
-派发一条输入：
-
-```sh
-curl -X POST \
-  -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"text":"继续推进第 3 步","deliver":"queue"}' \
-  "$DSH_GATEWAY_URL/v1/sessions/<sessionId>/messages"
-```
-
-返回 `202` 和 `taskId`。等结果：
-
-```sh
-curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
-  "$DSH_GATEWAY_URL/v1/tasks/<taskId>?wait=true&timeoutMs=60000"
-```
-
-任务状态只有 `completed` 算成功。`failed` 带 `error`；`unknown` 带 `resend: false`，不要重发。
-
-### 4. MCP
-
-在 MCP 客户端里加一个 stdio server：
-
-```json
-{
-  "mcpServers": {
-    "dsh-session-gateway": {
-      "command": "node",
-      "args": ["/absolute/path/to/dsh-session-gateway/mcp/gateway-mcp.mjs"],
-      "env": {
-        "DSH_GATEWAY_URL": "http://127.0.0.1:<port>/api/session-gateway",
-        "DSH_GATEWAY_TOKEN": "<从 .env 文件读到的值>"
-      }
-    }
-  }
-}
-```
-
-也可以让 wrapper 每次启动时读取文件，避免把 token 再抄一份：
-
-```json
-{
-  "mcpServers": {
-    "dsh-session-gateway": {
-      "command": "/bin/sh",
-      "args": [
-        "-c",
-        ". \"$HOME/.dsh/session-gateway/tokens/<文件名>\" && exec node \"/absolute/path/to/dsh-session-gateway/mcp/gateway-mcp.mjs\""
-      ],
-      "env": {
-        "DSH_GATEWAY_URL": "http://127.0.0.1:<port>/api/session-gateway"
-      }
-    }
-  }
-}
-```
-
-工具：
-
-| 工具 | 作用 |
-|---|---|
-| `gateway_me` | 当前来源和权限 |
-| `gateway_sessions` | 已授权会话 |
-| `gateway_send` | 派发输入，返回 taskId；`wait: true` 等回合结束 |
-| `gateway_task` | 按 taskId 查任务，可 `wait` |
-
-### 5. 安装 Agent 技能
-
-服务模块的「安装技能」会把内置技能写到：
-
-```
-~/.agents/skills/dsh-session-gateway/SKILL.md
-```
-
-这是通用 Agent 技能目录，其他 Agent 应用也能发现。插件版本变化时，按钮会变成「更新技能」。
-
-### 6. 错误处理
-
-| 返回 | 含义 | 处理 |
-|---|---|---|
-| 401 `token-required` / `invalid-token` | 没给 token，或 token 无效、被撤销、过期 | 在卡片里轮换 token，重新读 `.env` |
-| 403 `scope-required` | token 缺权限 | 给这张卡片补 scope |
-| 404 `session-not-authorized` | 这个来源没被授权访问该会话 | 在卡片里添加会话 |
-| 404 `task-not-found` | 没有这个任务，或不属于这个来源 | 核对 taskId |
-| 409 `session-source-busy` | 另一个来源占着队列 | 等对方任务结束再试 |
-| 409 `session-not-activatable` | 会话还没在 DSH 激活 | 先在 DSH 打开一次该会话 |
-| 409 `session-archived` | 会话已归档 | 取消归档或换会话 |
-| 429 `source-queue-full` | 同源在途任务到上限 | 等已有任务结束 |
-| 429 `rate-limited` / `too-many-failures` | 限流或认证失败退避 | 退避后重试 |
-| 501 `steer-not-implemented` | steer 还没实现 | 改用 queue |
+- **steer**：底层接口支持 `mode: 'steer'`，但 steer 进入当前回合的下一步，不会像 queue 那样另起一个 turn。网关现在按 `requestId → rpcId → 自己的 turn → turn/end` 结算任务；直接套到 steer 上，可能把当前回合的结果算到这条 steer 上。先返回 `501`，等单独做一套结算和测试。
+- **委托审批**：审批请求是 DSH 的 pending remote event（`approval/request`），不在 prompt 的返回里。要接管它，得订阅事件、按来源路由、持久化待决状态，再把决定写回去。这是另一套授权面；当前只把审批方式记录在卡片上，审批仍走 DSH 界面。
 
 ## 安装
 
@@ -233,11 +96,155 @@ curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/me"
 
 `~/.dsh/session-gateway/` 可以用 `DSH_SESSION_GATEWAY_DIR` 覆盖。仓库里不含任何用户数据；`.gitignore` 也排除了 `.env`、日志和 `node_modules`。
 
+## 用法
+
+### 1. 安装 Agent 技能
+
+服务模块的「安装技能」会把内置技能写到：
+
+```
+~/.agents/skills/dsh-session-gateway/SKILL.md
+```
+
+这是通用 Agent 技能目录，其他 Agent 应用也能发现。插件版本变化时，按钮会变成「更新技能」。
+
+### 2. 建授权卡片
+
+打开「设置 → DSH 会话网关」，或点侧边栏的「DSH 会话网关」。
+
+点「新建授权」，填：
+
+- **来源名称**：这个来源叫什么，例如 `Codex 桌面`。
+- **描述**：可选，用来区分来源。
+- **有效期**：token 多少小时后过期，留空永久。
+- **权限范围**：读会话、派发输入、读任务、审批决定。
+
+创建后会显示一次 token 原文。同时生成一个配置文件：
+
+```
+~/.dsh/session-gateway/tokens/dsh-gateway-<来源名>-<后缀>.env
+```
+
+内容是一行：
+
+```sh
+export DSH_GATEWAY_TOKEN=dsg_...
+```
+
+卡片上的「复制配置文件名」按钮只复制文件名，悬浮可看全名。真正需要 token 时读这个文件即可，不用在聊天里传。
+
+### 3. 授权会话
+
+在卡片里点「添加会话」。选择器按工作区分 tab，已归档和空白会话不会出现。
+
+选中会话后可以配置：
+
+- **允许 steer**：为后续版本预留，当前未生效。
+- **审批**：为后续版本预留，当前未生效。
+- **同源在途上限**：同一个来源在这条会话里最多同时有几个未结束任务，默认 3。
+
+### 4. HTTP
+
+先从页面「服务信息」拿到地址，或读 `~/.dsh/session-gateway/endpoint.json`：
+
+```sh
+. ~/.dsh/session-gateway/tokens/<文件名>.env
+export DSH_GATEWAY_URL="$(node -e 'const e=require(process.env.HOME+"/.dsh/session-gateway/endpoint.json");process.stdout.write(e.origin+e.api)')"
+```
+
+读来源和授权会话：
+
+```sh
+curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/me"
+curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/sessions"
+```
+
+派发一条输入：
+
+```sh
+curl -X POST \
+  -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"text":"继续推进第 3 步","deliver":"queue"}' \
+  "$DSH_GATEWAY_URL/v1/sessions/<sessionId>/messages"
+```
+
+返回 `202` 和 `taskId`。等结果：
+
+```sh
+curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
+  "$DSH_GATEWAY_URL/v1/tasks/<taskId>?wait=true&timeoutMs=60000"
+```
+
+任务状态只有 `completed` 算成功。`failed` 带 `error`；`unknown` 带 `resend: false`，不要重发。
+
+### 5. MCP
+
+在 MCP 客户端里加一个 stdio server：
+
+```json
+{
+  "mcpServers": {
+    "dsh-session-gateway": {
+      "command": "node",
+      "args": ["/absolute/path/to/dsh-session-gateway/mcp/gateway-mcp.mjs"],
+      "env": {
+        "DSH_GATEWAY_URL": "http://127.0.0.1:<port>/api/session-gateway",
+        "DSH_GATEWAY_TOKEN": "<从 .env 文件读到的值>"
+      }
+    }
+  }
+}
+```
+
+也可以让 wrapper 每次启动时读取文件，避免把 token 再抄一份：
+
+```json
+{
+  "mcpServers": {
+    "dsh-session-gateway": {
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        ". \"$HOME/.dsh/session-gateway/tokens/<文件名>\" && exec node \"/absolute/path/to/dsh-session-gateway/mcp/gateway-mcp.mjs\""
+      ],
+      "env": {
+        "DSH_GATEWAY_URL": "http://127.0.0.1:<port>/api/session-gateway"
+      }
+    }
+  }
+}
+```
+
+工具：
+
+| 工具 | 作用 |
+|---|---|
+| `gateway_me` | 当前来源和权限 |
+| `gateway_sessions` | 已授权会话 |
+| `gateway_send` | 派发输入，返回 taskId；`wait: true` 等回合结束 |
+| `gateway_task` | 按 taskId 查任务，可 `wait` |
+
+### 6. 错误处理
+
+| 返回 | 含义 | 处理 |
+|---|---|---|
+| 401 `token-required` / `invalid-token` | 没给 token，或 token 无效、被撤销、过期 | 在卡片里轮换 token，重新读 `.env` |
+| 403 `scope-required` | token 缺权限 | 给这张卡片补 scope |
+| 404 `session-not-authorized` | 这个来源没被授权访问该会话 | 在卡片里添加会话 |
+| 404 `task-not-found` | 没有这个任务，或不属于这个来源 | 核对 taskId |
+| 409 `session-source-busy` | 另一个来源占着队列 | 等对方任务结束再试 |
+| 409 `session-not-activatable` | 会话还没在 DSH 激活 | 先在 DSH 打开一次该会话 |
+| 409 `session-archived` | 会话已归档 | 取消归档或换会话 |
+| 429 `source-queue-full` | 同源在途任务到上限 | 等已有任务结束 |
+| 429 `rate-limited` / `too-many-failures` | 限流或认证失败退避 | 退避后重试 |
+| 501 `steer-not-implemented` | steer 还没实现 | 改用 queue |
+
 ## 原理
 
 ### 组件
 
-- **Host 插件**（`index.js` + `lib/`）：挂在 DSH 的 `webServer` 上，提供管理面和 v1 API；在进程内调用 `sessionController.prompt()`、`sessionQuery.readSession()` 等宿主服务。
+- **Host 插件**（`index.js` + `lib/`）：挂在 DSH 的 `webServer` 上，提供管理面和 v1 API；在进程内调用 DSH 的 `sessionController` 服务（`@deepseek-ai/dsh-api-session-controller`）、`sessionQuery.readSession()` 等宿主服务。
 - **Client 插件**（`client.js`）：设置页和侧边栏面板，管理授权卡片、会话授权、连接记录。
 - **MCP 桥**（`mcp/gateway-mcp.mjs`）：零依赖 stdio 进程，把 MCP 工具调用转发到同一套 HTTP。
 - **Agent 技能**（`skill/`）：安装到 `~/.agents/skills`，给外部 Agent 看。
