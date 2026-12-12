@@ -385,6 +385,10 @@ docs/SPEC.md             Design spec
 test/                    node:test suite
 ```
 
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
 ## License
 
 MIT

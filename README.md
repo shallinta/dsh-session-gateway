@@ -385,6 +385,10 @@ docs/SPEC.md             设计定稿
 test/                    node:test 测试
 ```
 
+## 变更记录
+
+见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## License
 
 MIT
