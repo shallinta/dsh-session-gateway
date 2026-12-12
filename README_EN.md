@@ -48,7 +48,6 @@ Approval requests are DSH pending remote events (`approval/request`), not part o
 
 - DSH 0.2.x (desktop or web profile).
 - Node.js 20+ for the MCP bridge.
-- The npm package is not published yet; the commands below apply once it is. Until then, install from a local directory in Plugin Manager.
 
 ### Install from a DSH session
 
