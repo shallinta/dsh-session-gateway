@@ -10,7 +10,9 @@
 4. 外部客户端两种接法：
    - HTTP：`Authorization: Bearer <token>` 调 `http://<DSH 地址>/api/session-gateway/v1/*`。
    - MCP：在客户端加一个 stdio server，`node <包目录>/mcp/gateway-mcp.mjs`，env 里给 `DSH_GATEWAY_URL` 和 `DSH_GATEWAY_TOKEN`。页面「服务」块里有可复制的完整配置。
-   - 派发返回 `taskId`；用 `gateway_task`（或 HTTP `GET /v1/tasks/<id>?wait=true`）等回合结束。
+   - 派发返回 `taskId`；用 `gateway_task`（或 HTTP `GET /v1/tasks/<id>?wait=true`）等回合结束，`GET /v1/tasks/<id>/stream` 走 SSE。
+   - 父任务运行时可用 `deliver: "steer"` + `parentTaskId` 插入补充输入；steer 是回执，父任务保留结果。
+   - 委托审批用 `GET /v1/approvals` 查、`POST /v1/approvals/<id>/decide` 决定；120 秒无决定回退人工。
 5. 服务块里的「安装技能」会把 Agent 接入指引装到 `~/.agents/skills/dsh-session-gateway/SKILL.md` 通用目录，供其他 Agent 应用发现和使用。插件升级后按钮会提示更新。
 
 ## 边界
@@ -18,6 +20,8 @@
 - 一个 token 只关联一个来源。换线程就换 token。
 - 会话授权按卡片（来源）配置；轮换 token 不会丢授权。
 - 同源任务可在会话里排队，默认最多 3 个在途；别的来源会被拒绝，响应里带占用的来源名称。
+- 委托审批只接管「恰好一个本来源活跃任务 + delegated 授权 + 有 approvals:decide token」的请求；其余 `next()` 交回人工。
+- steer 要求允许 steer、父任务运行中、父回合未结束；30 秒内没观察到回执会失败。
 - 审批默认委托，可按会话切成人审。
 - 连接记录只记元数据，不记正文。
 

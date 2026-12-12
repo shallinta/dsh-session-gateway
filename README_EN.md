@@ -6,16 +6,18 @@ Expose **existing** DeepSeek Harness (DSH) sessions to external agents through a
 
 External agents can read authorized sessions, dispatch input, and wait for results over HTTP or MCP. You decide who can connect, which sessions they can reach, and what they can do — and you can revoke access at any time.
 
-> Version 0.2.1: supports queue-mode dispatch and task settlement.
+> Version 0.3.0: supports queue, steer, delegated approvals, and streamed results.
 
 ## What it does
 
-DSH sessions are normally used by a human in the app. This plugin adds a second path: let Codex, Claude Code, scripts, or other agents pick up work in a session you already have.
+DSH sessions are normally used by a human in the app. This plugin adds a second path: let Codex, Claude Code, scripts, or other agents communicate and collaborate in a session you already have.
 
 - **Attach to existing sessions.** No new session, no copied context. The external agent sees the session you authorized and dispatches input into it.
 - **Per-source authorization.** One source, one card, one token. Each source gets its own set of sessions, scopes, and in-flight limit.
 - **HTTP and MCP.** HTTP fits scripts and automation; MCP fits agent clients. Both share the same authorization and task model.
-- **Traceable results.** Every dispatch returns a task id. Status, turn result, and failure reason can be queried by task id, or awaited with `wait=true`.
+- **Traceable results.** Every dispatch returns a task id. Status, incremental text, and the final result can be polled or streamed over SSE.
+- **Insert into the current turn.** While a parent task is running, a steer message can add input without starting another turn; the parent task keeps the final result.
+- **Delegated approvals.** Tool approvals can be handed to an external agent holding the token; if nobody decides, DSH's human approval takes over.
 - **Local-first.** Tokens are stored as hashes; token files are mode 0600; connection records keep metadata, not message bodies. The default posture is local use.
 - **An agent skill.** One click installs the integration guide under `~/.agents/skills/dsh-session-gateway`, so external agents know how to get a token, call the API, and handle errors.
 
@@ -33,14 +35,10 @@ Not a good fit:
 
 ### Current limitations
 
-- Dispatch currently supports queue mode only.
-- The approval mode field is reserved. The gateway does not take over DSH approval requests yet; approvals still go through the DSH UI.
 - It does not create sessions or attach to subagent sessions.
+- Delegated approvals wait 120 seconds by default, then fall back to DSH's human approval. If the external agent is offline, tool calls wait that long first.
+- A pending approval carries the tool name and reason, not a full argument snapshot; decide from the tool, reason, and source.
 - It targets DSH 0.2.x internal APIs and may need adaptation after a DSH upgrade.
-
-### Why delegated approvals are not implemented
-
-Approval requests are DSH pending remote events (`approval/request`), not part of the prompt response. Taking them over means subscribing to the events, routing them by source, persisting pending state, and writing the decision back. That is a separate authorization surface; today the card only records the approval mode and approvals still go through the DSH UI.
 
 ## Install
 
@@ -148,7 +146,8 @@ Click **Add session** inside a card. The picker groups sessions by workspace in 
 
 Per session you can set:
 
-- **Approval**: reserved for a later version; currently has no effect.
+- **Allow steer**: let this source insert input while a parent task is running.
+- **Approval**: `delegated` hands tool approvals to a source with `approvals:decide`; with no decision for 120 seconds it falls back to DSH's human approval. `human` always uses the DSH UI.
 - **Pending per source**: how many unfinished tasks one source may have in this session. Default 3.
 
 ### 4. HTTP
@@ -185,6 +184,46 @@ curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
 ```
 
 Only `completed` counts as success. `failed` carries `error`; `unknown` carries `resend: false` — do not resend.
+
+#### steer
+
+While a parent task is running, inject a follow-up input:
+
+```sh
+curl -X POST \
+  -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"text":"One more thing","deliver":"steer","parentTaskId":"<parent taskId>"}' \
+  "$DSH_GATEWAY_URL/v1/sessions/<sessionId>/messages"
+```
+
+The grant must allow steer, the parent must still be running, and its turn must still be open. The steer task has its own task id; `completed` only means the receipt landed in the parent turn. The result still belongs to the parent task, and `result` is `null`.
+
+#### Delegated approvals
+
+With approval mode `delegated`, tool calls wait for this source:
+
+```sh
+curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
+  "$DSH_GATEWAY_URL/v1/approvals?state=pending"
+
+curl -X POST \
+  -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"decision":"approve"}' \
+  "$DSH_GATEWAY_URL/v1/approvals/<approvalId>/decide"
+```
+
+`approve` returns `allowed-once`; `reject` returns `rejected`. Decisions are one-shot. After 120 seconds without a decision, the request goes back to DSH's human approval. Both listing and deciding need `approvals:decide`.
+
+#### Result stream
+
+```sh
+curl -N -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
+  "$DSH_GATEWAY_URL/v1/tasks/<taskId>/stream"
+```
+
+Events are `status`, `progress` (incremental text), `approval` (approval state changes), and `result`. The connection ends after `result`. SSE requires an Authorization header; browser `EventSource` cannot set headers, so use `fetch` or curl.
 
 ### 5. MCP
 
@@ -230,7 +269,9 @@ Tools:
 |---|---|
 | `gateway_me` | Current source and scopes |
 | `gateway_sessions` | Authorized sessions |
-| `gateway_send` | Dispatch input, returns a task id; `wait: true` waits for the turn |
+| `gateway_send` | Dispatch input, returns a task id; pass `parentTaskId` with `deliver: "steer"`; `wait: true` waits for the turn (or the steer receipt) |
+| `gateway_approvals` | List pending or decided delegated approvals |
+| `gateway_approval_decide` | Approve or reject a delegated approval |
 | `gateway_task` | Read a task by id; supports `wait` |
 
 ### 6. Errors
@@ -240,10 +281,14 @@ Tools:
 | 401 `token-required` / `invalid-token` | Missing, invalid, revoked, or expired token | Rotate the token on the card and re-read the `.env` file |
 | 403 `scope-required` | Token lacks a scope | Add the scope to the card |
 | 404 `session-not-authorized` | This source is not authorized for that session | Add the session on the card |
-| 404 `task-not-found` | No such task, or it belongs to another source | Check the task id |
+| 404 `task-not-found` / `approval-not-found` | No such task/approval, or it belongs to another source | Check the id |
 | 409 `session-source-busy` | Another source owns the queue | Wait until its tasks finish |
 | 409 `session-not-activatable` | The session is not activated in DSH | Open it once in DSH first |
 | 409 `session-archived` | The session is archived | Unarchive it or pick another session |
+| 403 `steer-disabled` | The session grant does not allow steer | Enable "Allow steer" on the card |
+| 400 `parent-required` | steer without a parent task | Pass `parentTaskId` |
+| 409 `parent-invalid` / `parent-not-running` / `parent-turn-closed` | The parent is not this source's running task, or its turn is closed | Wait for it to run, or use queue |
+| 409 `approval-not-pending` | The approval was already decided or expired | Re-list approvals |
 | 429 `source-queue-full` | Per-source pending cap reached | Wait for existing tasks |
 | 429 `rate-limited` / `too-many-failures` | Rate limited or auth backoff | Back off and retry |
 
@@ -263,7 +308,7 @@ Tools:
 - Every issue/rotation writes a token file: `export DSH_GATEWAY_TOKEN=...`, mode 0600.
 - A **grant** belongs to a source and authorizes one `sessionId`.
 
-### Dispatch and settlement
+### Dispatch, steer, and settlement
 
 1. `POST /v1/sessions/:id/messages` checks scopes, the session grant, and the per-source pending cap.
 2. It creates a task id, records the task, then calls:
@@ -282,9 +327,32 @@ sessionController.prompt({
    - Only `turn/end.reason.kind === 'completed'` counts as success.
    - Any other kind is a failure with a reason.
    - Without evidence the task stays unconfirmed; the gateway does not guess.
-5. `GET /v1/tasks/:id?wait=true` polls within the same request until a terminal state or timeout.
+5. `GET /v1/tasks/:id?wait=true` polls within the same request; `GET /v1/tasks/:id/stream` streams status, progress, and the result over SSE.
 
 The queue is **source-owned**: while source A has unfinished tasks in a session, source B gets 409 until A's queue drains. A source may queue several tasks, bounded by the card's pending limit.
+
+**steer** does not start a turn. It requires the parent task to belong to the same source and session, still be running, and its turn to have no `turn/end`; then it calls `prompt({ mode: 'steer' })`. The steer task is only a receipt: once its own `user/message.source.rpcId` appears in the log it becomes `completed`, `resultScope` is `parent-task`, and the parent still owns the final result. If no receipt appears within 30 seconds the steer task fails with `steer-receipt-unconfirmed`.
+
+### Delegated approvals
+
+DSH asks for tool permission through the `approval/request` waterfall. The gateway registers a prepended listener:
+
+```js
+ctx.on('approval/request', (req, next) => approvals.handle(req, next), { prepend: true })
+```
+
+It takes over only when all of these hold:
+
+- exactly one active task of this source owns the session;
+- the session grant is `delegated`;
+- the source still has an active token with `approvals:decide`;
+- the request has a usable `callId`.
+
+The listener then returns a pending Promise and records an `approvalId`. `POST /v1/approvals/:id/decide` resolves it with `approve` or `reject`; DSH receives `allowed-once` or `rejected` and continues. Decisions are one-shot. Timeout, cancellation, or a finished task closes the pending state; on timeout the listener calls `next()` and hands the request back to the human chain. When ownership cannot be proven, it always calls `next()`.
+
+### Result stream
+
+`GET /v1/tasks/:id/stream` is an SSE view. Every second it runs the same `settleTask`, then emits status changes, `partialResult` deltas, approval state, and the final `result`. It does not change the task table or store extra text; closing the connection stops the stream.
 
 ### Skill installation
 
@@ -295,6 +363,7 @@ The installer copies `skill/dsh-session-gateway/SKILL.md` to `~/.agents/skills/d
 - **The token is the boundary.** Anyone with a token can operate that source's authorized sessions. If DSH's webServer is exposed to the internet, enable TLS; otherwise the token travels in cleartext.
 - Origins are not restricted by IP. The admin surface relies on DSH browser authentication; v1 only accepts tokens.
 - Token files are local, mode 0600; connection records keep metadata, not message bodies.
+- `approvals:decide` can release tool execution. Give it only to trusted sources. Decisions are one-shot; timeout or unproven ownership goes back to the human chain.
 - Any local process that can read files can read the token file. This layer stops overreach and mistakes, not a shell-capable agent.
 
 ## Repository layout
@@ -304,6 +373,7 @@ index.js                 Host plugin entry
 client.js                Settings page / sidebar panel
 lib/store.js             Sources, tokens, grants, connection records
 lib/tasks.js             Task table
+lib/approvals.js         Delegated approval broker
 lib/gateway.js           HTTP routes, dispatch, settlement
 lib/tokenfile.js         Token config files
 lib/skill.js             Skill installer

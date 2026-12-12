@@ -1,8 +1,8 @@
 {
   "name": "dsh-session-gateway",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
-  "description": "Expose existing DeepSeek Harness sessions to external agents through per-source authorization cards, over HTTP and MCP.",
+  "description": "Expose existing DeepSeek Harness sessions to external agents with queue/steer dispatch, delegated approvals, and streamed results over HTTP and MCP.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

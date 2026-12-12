@@ -55,8 +55,13 @@ const setup = async () => {
       ] }),
       prompt: async (request) => {
         prompts.push(request)
+        const list = logs.get(request.sessionId)
+        if (Array.isArray(list) && request.mode === 'steer') {
+          const turn = [...list].reverse().find((event) => event.type === 'turn/start')?.data?.turn ?? 1
+          list.push({ type: 'user/message', seq: nextSeq(), data: { turn, source: { kind: 'user', rpcId: request.requestId }, message: { role: 'user', content: [{ type: 'text', text: 'steer' }] } } })
+          return { accepted: true }
+        }
         if (autoComplete.value) {
-          const list = logs.get(request.sessionId)
           if (Array.isArray(list)) {
             const turn = list.filter((event) => event.type === 'turn/start').length + 1
             list.push({ type: 'turn/start', seq: nextSeq(), data: { turn } })
@@ -74,9 +79,22 @@ const setup = async () => {
       pinnedSessionIds: [],
     },
   }
+  const approvalListeners = []
   const ctx = {
     get: (name) => services[name],
     webServer: { getOrigin: () => 'http://127.0.0.1:1' },
+    on: (event, listener) => {
+      if (event === 'approval/request') approvalListeners.push(listener)
+      return () => {
+        const index = approvalListeners.indexOf(listener)
+        if (index !== -1) approvalListeners.splice(index, 1)
+      }
+    },
+    emitApproval: (request) => {
+      const listener = approvalListeners[approvalListeners.length - 1]
+      if (listener === undefined) return Promise.resolve('unavailable')
+      return listener(request, () => Promise.resolve('human'))
+    },
   }
   const skillSource = path.join(dir, 'skill-source.md')
   fs.writeFileSync(skillSource, '---\nname: dsh-session-gateway\ndescription: test skill\n---\n\nbody\n')
@@ -86,15 +104,17 @@ const setup = async () => {
   const tokenFileDir = path.join(dir, 'skill-dir')
   const tokenFile = createTokenFileWriter({ dir: tokenFileDir })
   const gateway = createGateway({ ctx, store, config: {}, version: 'test', mcpPath: '/tmp/gateway-mcp.mjs', skill, tokenFile })
+  gateway.start()
   const v1 = http.createServer((req, res) => gateway.v1(req, res))
   const admin = http.createServer((req, res) => gateway.admin(req, res, { principal: { kind: 'owner' } }))
   const [v1Port, adminPort] = await Promise.all([listen(v1), listen(admin)])
   return {
-    dir, store, gateway, skillSource, skillsRoot, skillState, tokenFileDir,
-    logs, prompts, autoComplete,
+    dir, store, gateway, ctx, skillSource, skillsRoot, skillState, tokenFileDir,
+    logs, prompts, autoComplete, nextSeq,
     v1: 'http://127.0.0.1:' + v1Port,
     admin: 'http://127.0.0.1:' + adminPort,
     close: async () => {
+      gateway.stop()
       await new Promise((resolve) => v1.close(resolve))
       await new Promise((resolve) => admin.close(resolve))
       store.close()
@@ -286,14 +306,154 @@ test('v1 keeps tasks private to the source that dispatched them', async () => {
   } finally { await env.close() }
 })
 
-test('v1 refuses steer until M2', async () => {
+const runningTask = async (env, source, sessionId = 'session-1') => {
+  const send = await call(env.v1, '/sessions/' + sessionId + '/messages', { method: 'POST', token: source.raw, body: { text: 'parent' } })
+  assert.equal(send.status, 202)
+  const taskId = send.json.task.taskId
+  const list = env.logs.get(sessionId)
+  const turn = 1
+  list.push({ type: 'turn/start', seq: env.nextSeq(), data: { turn } })
+  list.push({ type: 'user/message', seq: env.nextSeq(), data: { turn, source: { rpcId: taskId }, message: { role: 'user', content: [] } } })
+  const settled = await call(env.v1, '/tasks/' + taskId, { token: source.raw })
+  assert.equal(settled.json.task.status, 'running')
+  return { taskId, turn }
+}
+
+test('v1 injects a steer into a running parent turn', async () => {
   const env = await setup()
   try {
+    env.autoComplete.value = false
     const created = env.store.createSource({ name: 'Steer' })
     env.store.addGrant(created.source.id, { sessionId: 'session-1' })
-    const send = await call(env.v1, '/sessions/session-1/messages', { method: 'POST', token: created.raw, body: { text: 'steer', deliver: 'steer' } })
-    assert.equal(send.status, 501)
-    assert.equal(send.json.code, 'steer-not-implemented')
+    env.store.updateGrant(created.source.id, 'session-1', { allowSteer: true })
+    const parent = await runningTask(env, created)
+
+    const send = await call(env.v1, '/sessions/session-1/messages', {
+      method: 'POST',
+      token: created.raw,
+      body: { text: '补充一句', deliver: 'steer', parentTaskId: parent.taskId },
+    })
+    assert.equal(send.status, 202)
+    assert.equal(send.json.task.deliver, 'steer')
+    assert.equal(send.json.task.parentTaskId, parent.taskId)
+    assert.equal(send.json.task.resultScope, 'parent-task')
+    assert.equal(send.json.task.receiptState, 'pending')
+    assert.equal(env.prompts[1].mode, 'steer')
+
+    const settled = await call(env.v1, '/tasks/' + send.json.task.taskId, { token: created.raw })
+    assert.equal(settled.json.task.status, 'completed')
+    assert.equal(settled.json.task.receiptState, 'observed')
+    assert.equal(settled.json.task.result, null)
+
+    const parentAfter = await call(env.v1, '/tasks/' + parent.taskId, { token: created.raw })
+    assert.equal(parentAfter.json.task.status, 'running')
+  } finally { await env.close() }
+})
+
+test('steer requires allowSteer and an open parent turn', async () => {
+  const env = await setup()
+  try {
+    env.autoComplete.value = false
+    const created = env.store.createSource({ name: 'Steer guards' })
+    env.store.addGrant(created.source.id, { sessionId: 'session-1' })
+    const parent = await runningTask(env, created)
+
+    const disabled = await call(env.v1, '/sessions/session-1/messages', {
+      method: 'POST', token: created.raw, body: { text: 'x', deliver: 'steer', parentTaskId: parent.taskId },
+    })
+    assert.equal(disabled.status, 403)
+    assert.equal(disabled.json.code, 'steer-disabled')
+
+    env.store.updateGrant(created.source.id, 'session-1', { allowSteer: true })
+    const noParent = await call(env.v1, '/sessions/session-1/messages', { method: 'POST', token: created.raw, body: { text: 'x', deliver: 'steer' } })
+    assert.equal(noParent.status, 400)
+    assert.equal(noParent.json.code, 'parent-required')
+
+    env.logs.get('session-1').push({ type: 'turn/end', seq: env.nextSeq(), data: { turn: parent.turn, reason: { kind: 'completed' } } })
+    const closed = await call(env.v1, '/sessions/session-1/messages', {
+      method: 'POST', token: created.raw, body: { text: 'x', deliver: 'steer', parentTaskId: parent.taskId },
+    })
+    assert.equal(closed.status, 409)
+    assert.equal(closed.json.code, 'parent-turn-closed')
+  } finally { await env.close() }
+})
+
+test('delegated approvals list, decide, and resolve the approval waterfall', async () => {
+  const env = await setup()
+  try {
+    env.autoComplete.value = false
+    const created = env.store.createSource({ name: 'Approver' })
+    env.store.addGrant(created.source.id, { sessionId: 'session-1' })
+    await runningTask(env, created)
+
+    const pending = env.ctx.emitApproval({
+      callId: 'call-1',
+      toolName: 'shell',
+      reason: 'run tests',
+      agent: { session: { id: 'session-1' } },
+    })
+    const listed = await call(env.v1, '/approvals?state=pending', { token: created.raw })
+    assert.equal(listed.status, 200)
+    assert.equal(listed.json.items.length, 1)
+    const approvalId = listed.json.items[0].approvalId
+    assert.equal(listed.json.items[0].toolName, 'shell')
+
+    const decided = await call(env.v1, '/approvals/' + approvalId + '/decide', { method: 'POST', token: created.raw, body: { decision: 'approve' } })
+    assert.equal(decided.status, 200)
+    assert.equal(decided.json.approval.state, 'decided')
+    assert.equal(decided.json.approval.outcome, 'allowed-once')
+    assert.equal(await pending, 'allowed-once')
+
+    const again = await call(env.v1, '/approvals/' + approvalId + '/decide', { method: 'POST', token: created.raw, body: { decision: 'reject' } })
+    assert.equal(again.status, 409)
+    assert.equal(again.json.code, 'approval-not-pending')
+  } finally { await env.close() }
+})
+
+test('human approval mode falls through to the next answerer', async () => {
+  const env = await setup()
+  try {
+    env.autoComplete.value = false
+    const created = env.store.createSource({ name: 'Human approval' })
+    env.store.addGrant(created.source.id, { sessionId: 'session-1' })
+    env.store.updateGrant(created.source.id, 'session-1', { approvalMode: 'human' })
+    await runningTask(env, created)
+
+    const outcome = await env.ctx.emitApproval({
+      callId: 'call-human',
+      toolName: 'shell',
+      reason: 'human decides',
+      agent: { session: { id: 'session-1' } },
+    })
+    assert.equal(outcome, 'human')
+    const listed = await call(env.v1, '/approvals', { token: created.raw })
+    assert.equal(listed.json.items.length, 0)
+  } finally { await env.close() }
+})
+
+test('task stream emits progress and the final result', { timeout: 10000 }, async () => {
+  const env = await setup()
+  try {
+    env.autoComplete.value = false
+    const created = env.store.createSource({ name: 'Streamer' })
+    env.store.addGrant(created.source.id, { sessionId: 'session-1' })
+    const parent = await runningTask(env, created)
+    const list = env.logs.get('session-1')
+    list.push({ type: 'assistant/message', seq: env.nextSeq(), data: { turn: parent.turn, step: 1, message: { content: [{ type: 'text', text: 'first' }] } } })
+    await call(env.v1, '/tasks/' + parent.taskId, { token: created.raw })
+
+    const response = await fetch(env.v1 + '/tasks/' + parent.taskId + '/stream', { headers: { authorization: 'Bearer ' + created.raw } })
+    assert.equal(response.status, 200)
+    const textPromise = response.text()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    list.push({ type: 'assistant/message', seq: env.nextSeq(), data: { turn: parent.turn, step: 2, message: { content: [{ type: 'text', text: ' second' }] } } })
+    await new Promise((resolve) => setTimeout(resolve, 1300))
+    list.push({ type: 'turn/end', seq: env.nextSeq(), data: { turn: parent.turn, reason: { kind: 'completed' } } })
+    const text = await textPromise
+    assert.match(text, /event: status/)
+    assert.match(text, /event: progress/)
+    assert.match(text, /event: result/)
+    assert.match(text, /"result":"first second"/)
   } finally { await env.close() }
 })
 

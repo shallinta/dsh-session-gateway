@@ -15,7 +15,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const VERSION = '0.2.1'
+const VERSION = '0.3.0'
 const TOKEN = process.env.DSH_GATEWAY_TOKEN || ''
 
 const normalizeBase = (url) => {
@@ -57,10 +57,33 @@ const TOOLS = [
         sessionId: { type: 'string' },
         text: { type: 'string' },
         deliver: { type: 'string', enum: ['queue', 'steer'] },
+        parentTaskId: { type: 'string' },
         wait: { type: 'boolean' },
         timeoutMs: { type: 'number' },
       },
       required: ['sessionId', 'text'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'gateway_approvals',
+    description: 'List delegated approval requests for this source. Use state=pending for only open requests.',
+    inputSchema: {
+      type: 'object',
+      properties: { state: { type: 'string', enum: ['pending', 'decided', 'expired', 'cancelled', 'superseded'] } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'gateway_approval_decide',
+    description: 'Approve or reject a pending delegated approval. Decisions are one-shot.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        approvalId: { type: 'string' },
+        decision: { type: 'string', enum: ['approve', 'reject'] },
+      },
+      required: ['approvalId', 'decision'],
       additionalProperties: false,
     },
   },
@@ -114,6 +137,7 @@ async function invoke(name, args) {
     const receipt = await callGateway('POST', '/sessions/' + encodeURIComponent(sessionId) + '/messages', {
       text: String(args.text || ''),
       deliver: args.deliver === 'steer' ? 'steer' : 'queue',
+      ...(typeof args.parentTaskId === 'string' ? { parentTaskId: args.parentTaskId } : {}),
       ...(typeof args.idempotencyKey === 'string' ? { idempotencyKey: args.idempotencyKey } : {}),
     })
     const taskId = receipt.task?.taskId
@@ -121,6 +145,16 @@ async function invoke(name, args) {
       return callGateway('GET', '/tasks/' + encodeURIComponent(taskId) + waitQuery(args))
     }
     return receipt
+  }
+  if (name === 'gateway_approvals') {
+    const state = typeof args.state === 'string' ? '?state=' + encodeURIComponent(args.state) : ''
+    return callGateway('GET', '/approvals' + state)
+  }
+  if (name === 'gateway_approval_decide') {
+    const approvalId = String(args.approvalId || '')
+    if (approvalId === '') throw new Error('approvalId is required')
+    const decision = args.decision === 'reject' ? 'reject' : 'approve'
+    return callGateway('POST', '/approvals/' + encodeURIComponent(approvalId) + '/decide', { decision })
   }
   if (name === 'gateway_task') {
     const taskId = String(args.taskId || '')

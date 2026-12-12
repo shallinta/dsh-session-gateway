@@ -1,6 +1,6 @@
 # DSH Session Gateway — 设计定稿
 
-状态：0.2.1 已实现 queue 派发与任务结算；委托审批尚未实现。本文是契约源头；实现与本文冲突时，先改本文再改代码。
+状态：0.3.0 已实现 queue 派发、steer、委托审批与 SSE 结果流。本文是契约源头；实现与本文冲突时，先改本文再改代码。
 
 ## 1. 目标
 
@@ -97,7 +97,7 @@ M0 只实现 `sessions:read`；其余 scope 先可签发，接口在 M1–M3 落
 
 准入在会话级互斥锁里执行：
 
-1. 取该会话所有非终态网关任务（`queued`、`running`、`needs-approval`）。
+1. 取该会话所有非终态网关任务（`queued`、`running`；审批等待挂在任务的 `approval.state` 上）。
 2. 为空 → 接收。
 3. 全部同 Source → 接收；若该 Source 在途数已达 `maxPendingPerSource` → 429 `source-queue-full`。
 4. 出现别的 Source → 409 `session-source-busy`，带 `owner: {name, origin}`、`activeTasks`、`retryAfterMs`。
@@ -124,7 +124,7 @@ B 来源被拒绝后不进入服务端等待队列，由调用方自行重试。
 ## 10. 审批
 
 - 默认 `delegated`：派发时签发 grant，绑 `sourceId + taskId + sessionId + 版本`，带 TTL 与租约。答复者 `prepend` 接管属于该任务的 ask，只认 `allowed-once`，审计先写。
-- `human`：答复者 `next()`，审批照常弹在会话 UI；外部客户端只看到 `needs-approval`。
+- `human`：答复者 `next()`，审批照常弹在会话 UI；外部客户端只看到运行中的任务和审批状态。
 - 委托授权必须能证明 ask 属于这个任务、执行身份完整、官方 ask 身份唯一认领；任一不满足 `next()`，内部异常也 `next()`。
 - grant 过期/撤销/身份变化/失联 → 有界收口，退回人审，不凭超时放行。
 - M0 只登记模式，不实现审批链。
@@ -186,9 +186,12 @@ B 来源被拒绝后不进入服务端等待队列，由调用方自行重试。
 |---|---|---|---|
 | GET | `/v1/me` | sessions:read | 当前来源与 scope |
 | GET | `/v1/sessions` | sessions:read | 该来源已授权的会话 |
-| POST | `/v1/sessions/:id/messages` | sessions:send | 已实现 queue 派发；未授权 404；steer 仍 501 |
+| POST | `/v1/sessions/:id/messages` | sessions:send | queue / steer 派发；未授权 404 |
 | GET | `/v1/tasks/:id` | tasks:read | 已实现；`wait=true` 等到回合结束 |
-| POST | `/v1/approvals/:id/decide` | approvals:decide | M3 |
+| GET | `/v1/tasks/:id/stream` | tasks:read | SSE：status / progress / approval / result |
+| GET | `/v1/approvals` | approvals:decide | 待决/已决审批列表 |
+| GET | `/v1/approvals/:id` | approvals:decide | 单条审批 |
+| POST | `/v1/approvals/:id/decide` | approvals:decide | approve / reject，一次性 |
 
 ### MCP（stdio）
 
@@ -198,8 +201,10 @@ B 来源被拒绝后不进入服务端等待队列，由调用方自行重试。
 |---|---|
 | `gateway_me` | 当前来源与 scope |
 | `gateway_sessions` | 该来源已授权的会话 |
-| `gateway_send` | M1 接上；现在返回 not-implemented |
-| `gateway_task` | M1 接上；现在返回 not-implemented |
+| `gateway_send` | queue / steer 派发，返回 taskId |
+| `gateway_approvals` | 待决/已决审批列表 |
+| `gateway_approval_decide` | 批准或拒绝一条审批 |
+| `gateway_task` | 按 taskId 查任务，可 wait |
 
 环境变量：`DSH_GATEWAY_URL`（默认读 `endpoint.json`）、`DSH_GATEWAY_TOKEN`。
 
@@ -229,5 +234,5 @@ B 来源被拒绝后不进入服务端等待队列，由调用方自行重试。
 
 - M0：bundle、双路由、store、token/source、来源级会话授权、连接日志、页面壳、MCP 桥（只读工具）、Agent 技能安装与更新。
 - M1：queue 派发、任务结算、来源队列、转写读取（queue 派发与结算已实现；转写读取待补）。MCP 的 `gateway_send` / `gateway_task` 已接上。
-- M2：steer、审批人审队列、SSE。
-- M3：委托 grant、native 测试。
+- M2：steer、SSE（0.3.0 已实现）。
+- M3：委托审批 broker、一次性决定、超时回退（0.3.0 已实现；更强 grant 指纹待补）。
