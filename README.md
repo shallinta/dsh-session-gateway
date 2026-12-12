@@ -166,6 +166,8 @@ curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/me"
 curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/sessions"
 ```
 
+`/v1/me` 的 `features` 会报告 steer、委托审批和 SSE 是否已启用。
+
 派发一条输入：
 
 ```sh

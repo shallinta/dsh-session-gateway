@@ -166,6 +166,8 @@ curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/me"
 curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/sessions"
 ```
 
+`/v1/me` reports steer, delegated approvals, and SSE availability under `features`.
+
 Dispatch input:
 
 ```sh
