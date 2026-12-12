@@ -20,7 +20,7 @@ whenToUse: 用户提供网关地址、token 文件名或 token，或要求把外
 用户通常只给你一个文件名，例如 `dsh-gateway-codex-desktop-a1b2c3.env`。这个文件在：
 
 ```
-~/.agents/skills/dsh-session-gateway/<文件名>
+~/.dsh/session-gateway/tokens/<文件名>
 ```
 
 内容是唯一一行：
@@ -32,14 +32,14 @@ export DSH_GATEWAY_TOKEN=dsg_...
 不要打印文件内容，也不要把 token 贴进聊天或日志。在 shell 里读取：
 
 ```sh
-. ~/.agents/skills/dsh-session-gateway/<文件名>
+. ~/.dsh/session-gateway/tokens/<文件名>
 export DSH_GATEWAY_URL="$(node -e 'const e=require(process.env.HOME+"/.dsh/session-gateway/endpoint.json");process.stdout.write(e.origin+e.api)')"
 ```
 
 或者只取值：
 
 ```sh
-export DSH_GATEWAY_TOKEN="$(sed -n 's/^export DSH_GATEWAY_TOKEN=//p' ~/.agents/skills/dsh-session-gateway/<文件名>)"
+export DSH_GATEWAY_TOKEN="$(sed -n 's/^export DSH_GATEWAY_TOKEN=//p' ~/.dsh/session-gateway/tokens/<文件名>)"
 ```
 
 如果文件不存在，请用户在 DSH 的「会话网关 → 授权管理」里轮换一次 token；轮换会重建同名文件。
@@ -80,7 +80,7 @@ export DSH_GATEWAY_TOKEN="$(sed -n 's/^export DSH_GATEWAY_TOKEN=//p' ~/.agents/s
          "command": "/bin/sh",
          "args": [
            "-c",
-           ". \"$HOME/.agents/skills/dsh-session-gateway/<文件名>\" && exec node \"<gateway-mcp.mjs 的绝对路径>\""
+           ". \"$HOME/.dsh/session-gateway/tokens/<文件名>\" && exec node \"<gateway-mcp.mjs 的绝对路径>\""
          ],
          "env": {
            "DSH_GATEWAY_URL": "http://127.0.0.1:<port>/api/session-gateway"

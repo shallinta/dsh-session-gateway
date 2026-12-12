@@ -4,7 +4,7 @@
 
 外部 Agent 通过 HTTP 或 MCP 读取授权的会话、派发输入、按 taskId 等结果。你在插件页决定谁能连、能连哪些会话、能做什么，也可以随时撤销。
 
-> 当前版本 0.2.0：queue 派发与任务结算可用；steer 与委托审批尚未实现。
+> 当前版本 0.2.1：queue 派发与任务结算可用；steer 与委托审批尚未实现。
 
 ## 作用
 
@@ -52,7 +52,7 @@ DSH 里的会话通常只给人在界面里用。这个插件补的是另一条�
 创建后会显示一次 token 原文。同时生成一个配置文件：
 
 ```
-~/.agents/skills/dsh-session-gateway/dsh-gateway-<来源名>-<后缀>.env
+~/.dsh/session-gateway/tokens/dsh-gateway-<来源名>-<后缀>.env
 ```
 
 内容是一行：
@@ -78,7 +78,7 @@ export DSH_GATEWAY_TOKEN=dsg_...
 先从页面「服务信息」拿到地址，或读 `~/.dsh/session-gateway/endpoint.json`：
 
 ```sh
-. ~/.agents/skills/dsh-session-gateway/<文件名>.env
+. ~/.dsh/session-gateway/tokens/<文件名>.env
 export DSH_GATEWAY_URL="$(node -e 'const e=require(process.env.HOME+"/.dsh/session-gateway/endpoint.json");process.stdout.write(e.origin+e.api)')"
 ```
 
@@ -136,7 +136,7 @@ curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
       "command": "/bin/sh",
       "args": [
         "-c",
-        ". \"$HOME/.agents/skills/dsh-session-gateway/<文件名>\" && exec node \"/absolute/path/to/dsh-session-gateway/mcp/gateway-mcp.mjs\""
+        ". \"$HOME/.dsh/session-gateway/tokens/<文件名>\" && exec node \"/absolute/path/to/dsh-session-gateway/mcp/gateway-mcp.mjs\""
       ],
       "env": {
         "DSH_GATEWAY_URL": "http://127.0.0.1:<port>/api/session-gateway"
@@ -228,7 +228,8 @@ curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/me"
 |---|---|
 | 插件代码 | 你 clone 的目录，例如 `~/src/dsh-session-gateway` |
 | 运行状态、任务、日志 | `~/.dsh/session-gateway/` |
-| Agent 技能、token 配置文件 | `~/.agents/skills/dsh-session-gateway/` |
+| token 配置文件 | `~/.dsh/session-gateway/tokens/` |
+| Agent 技能 | `~/.agents/skills/dsh-session-gateway/` |
 
 `~/.dsh/session-gateway/` 可以用 `DSH_SESSION_GATEWAY_DIR` 覆盖。仓库里不含任何用户数据；`.gitignore` 也排除了 `.env`、日志和 `node_modules`。
 

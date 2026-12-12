@@ -1,6 +1,6 @@
 # DSH Session Gateway — 设计定稿
 
-状态：0.2.0 已实现 queue 派发与任务结算；steer 与委托审批尚未实现。本文是契约源头；实现与本文冲突时，先改本文再改代码。
+状态：0.2.1 已实现 queue 派发与任务结算；steer 与委托审批尚未实现。本文是契约源头；实现与本文冲突时，先改本文再改代码。
 
 ## 1. 目标
 
@@ -42,7 +42,7 @@
 - 校验：哈希比对用 `timingSafeEqual`；未撤销、未过期、Source 存在。
 - 一个 Source 同时只有一把有效 token。签发新 token 会立即撤销该 Source 的旧 token。
 - 原文只在创建/轮换的响应里出现一次。
-- 配置文件：每次签发/轮换在 `~/.agents/skills/dsh-session-gateway/<name>.env` 写一行 `export DSH_GATEWAY_TOKEN=<raw>`。撤销或删除来源时移除文件。文件名由来源名生成一次，之后保持稳定；轮换只覆盖内容。
+- 配置文件：每次签发/轮换在 `~/.dsh/session-gateway/tokens/<name>.env` 写一行 `export DSH_GATEWAY_TOKEN=<raw>`。撤销或删除来源时移除文件。文件名由来源名生成一次，之后保持稳定；轮换只覆盖内容。
 
 ### 4.2 Scope
 

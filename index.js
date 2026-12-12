@@ -21,6 +21,27 @@ const VERSION = (() => {
   try { return JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version } catch { return '0.1.0' }
 })()
 
+/**
+ * Token files used to live next to SKILL.md. Move any leftovers into the
+ * plugin workspace so credentials and runtime data share one private root.
+ */
+function migrateLegacyTokenFiles(fromDir, toDir) {
+  let entries = []
+  try { entries = fs.readdirSync(fromDir) } catch { return }
+  for (const name of entries) {
+    if (!name.endsWith('.env')) continue
+    const source = path.join(fromDir, name)
+    const target = path.join(toDir, name)
+    try {
+      fs.mkdirSync(toDir, { recursive: true, mode: 0o700 })
+      if (fs.existsSync(target)) fs.rmSync(source, { force: true })
+      else fs.renameSync(source, target)
+    } catch (error) {
+      console.error('[session-gateway] token file migration failed:', error)
+    }
+  }
+}
+
 export function apply(ctx, config = {}) {
   const dir = path.resolve(
     typeof config.dir === 'string' && config.dir.trim() !== ''
@@ -37,7 +58,9 @@ export function apply(ctx, config = {}) {
     statePath: path.join(dir, 'skill-state.json'),
     version: VERSION,
   })
-  const tokenFile = createTokenFileWriter({ dir: skillDir })
+  const tokenDir = path.join(dir, 'tokens')
+  migrateLegacyTokenFiles(skillDir, tokenDir)
+  const tokenFile = createTokenFileWriter({ dir: tokenDir })
   const gateway = createGateway({
     ctx,
     store,

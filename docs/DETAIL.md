@@ -5,7 +5,7 @@
 ## 用法
 
 1. 设置 → 会话网关，或点侧边栏的「会话网关」。
-2. 点「新建授权」，填来源名，选择 token 有效期和权限范围。创建后卡片会显示一把 token 和一个配置文件（形如 `dsh-gateway-<来源名>-<后缀>.env`），文件内容是一行 `export DSH_GATEWAY_TOKEN=...`，位于 `~/.agents/skills/dsh-session-gateway/`。文件名点击可复制。
+2. 点「新建授权」，填来源名，选择 token 有效期和权限范围。创建后卡片会显示一把 token 和一个配置文件（形如 `dsh-gateway-<来源名>-<后缀>.env`），文件内容是一行 `export DSH_GATEWAY_TOKEN=...`，位于 `~/.dsh/session-gateway/tokens/`。文件名点击可复制。
 3. 在这张卡片里点「添加会话」，列表按工作区分组，已归档的会话不出现；搜索后逐条授权。授权只属于这张卡片，别的卡片看不到。
 4. 外部客户端两种接法：
    - HTTP：`Authorization: Bearer <token>` 调 `http://<DSH 地址>/api/session-gateway/v1/*`。

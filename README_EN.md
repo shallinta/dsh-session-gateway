@@ -4,7 +4,7 @@ Expose **existing** DeepSeek Harness (DSH) sessions to external agents through a
 
 External agents can read authorized sessions, dispatch input, and wait for results over HTTP or MCP. You decide who can connect, which sessions they can reach, and what they can do — and you can revoke access at any time.
 
-> Version 0.2.0: queue dispatch and task settlement work; steer and delegated approvals are not implemented yet.
+> Version 0.2.1: queue dispatch and task settlement work; steer and delegated approvals are not implemented yet.
 
 ## What it does
 
@@ -52,7 +52,7 @@ Click **New authorization** and fill in:
 The raw token is shown once. A config file is created as well:
 
 ```
-~/.agents/skills/dsh-session-gateway/dsh-gateway-<source>-<suffix>.env
+~/.dsh/session-gateway/tokens/dsh-gateway-<source>-<suffix>.env
 ```
 
 It contains one line:
@@ -78,7 +78,7 @@ Per session you can set:
 Get the address from **Service info**, or read `~/.dsh/session-gateway/endpoint.json`:
 
 ```sh
-. ~/.agents/skills/dsh-session-gateway/<file>.env
+. ~/.dsh/session-gateway/tokens/<file>.env
 export DSH_GATEWAY_URL="$(node -e 'const e=require(process.env.HOME+"/.dsh/session-gateway/endpoint.json");process.stdout.write(e.origin+e.api)')"
 ```
 
@@ -136,7 +136,7 @@ Or let a wrapper read the file on each start, so the token is not copied again:
       "command": "/bin/sh",
       "args": [
         "-c",
-        ". \"$HOME/.agents/skills/dsh-session-gateway/<file>\" && exec node \"/absolute/path/to/dsh-session-gateway/mcp/gateway-mcp.mjs\""
+        ". \"$HOME/.dsh/session-gateway/tokens/<file>\" && exec node \"/absolute/path/to/dsh-session-gateway/mcp/gateway-mcp.mjs\""
       ],
       "env": {
         "DSH_GATEWAY_URL": "http://127.0.0.1:<port>/api/session-gateway"
@@ -228,7 +228,8 @@ Code and runtime data are separate:
 |---|---|
 | Plugin code | the directory you cloned, e.g. `~/src/dsh-session-gateway` |
 | Runtime state, tasks, logs | `~/.dsh/session-gateway/` |
-| Agent skill and token files | `~/.agents/skills/dsh-session-gateway/` |
+| Token config files | `~/.dsh/session-gateway/tokens/` |
+| Agent skill | `~/.agents/skills/dsh-session-gateway/` |
 
 Override the state directory with `DSH_SESSION_GATEWAY_DIR`. The repository contains no user data; `.gitignore` excludes `.env`, logs, and `node_modules`.
 
