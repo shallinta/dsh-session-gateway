@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
+### Fixed
+
+- 支持 DSH 0.3.0-rc.4：`engines.dsh` 增加 `^0.3.0-rc.4`，保留 0.2.x 支持。
+- 适配 DSH 0.3 的 `Agent` 结构（`agent.id` 取代 `agent.session.id`），恢复在线状态和审批拦截。
+- 归档集合改从 `workspaceController.follow` 的 baseline/archived 帧读取，兼容 0.3 移除的 `workspaceRegistry.archivedSessionIds`。
+- `agents.list()` 和 `approval/request` 同时兼容新旧 Agent 形状。
+
 ## [0.3.0] - 2026-12-12
 
 ### Added
@@ -59,6 +68,7 @@
 - Agent 技能安装与版本更新提示。
 - 归档和空白会话过滤；按工作区展示会话选择器。
 
+[0.3.1]: https://github.com/shallinta/dsh-session-gateway/releases/tag/v0.3.1
 [0.3.0]: https://github.com/shallinta/dsh-session-gateway/releases/tag/v0.3.0
 [0.2.1]: https://github.com/shallinta/dsh-session-gateway/commit/a552eff
 [0.2.0]: https://github.com/shallinta/dsh-session-gateway/commit/becf489

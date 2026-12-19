@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-gateway",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "Expose existing DeepSeek Harness sessions to external agents with queue/steer dispatch, delegated approvals, and streamed results over HTTP and MCP.",
   "exports": {
@@ -39,7 +39,7 @@
     }
   },
   "engines": {
-    "dsh": "^0.2.3-alpha.2"
+    "dsh": "^0.2.3-alpha.2 || ^0.3.0-rc.4"
   },
   "license": "MIT",
   "author": "shallinta",

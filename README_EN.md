@@ -6,7 +6,7 @@ Expose **existing** DeepSeek Harness (DSH) sessions to external agents through a
 
 External agents can read authorized sessions, dispatch input, and wait for results over HTTP or MCP. You decide who can connect, which sessions they can reach, and what they can do — and you can revoke access at any time.
 
-> Version 0.3.0: supports queue, steer, delegated approvals, and streamed results.
+> Version 0.3.1: supports queue, steer, delegated approvals, and streamed results.
 
 ## What it does
 
@@ -38,13 +38,13 @@ Not a good fit:
 - It does not create sessions or attach to subagent sessions.
 - Delegated approvals wait 120 seconds by default, then fall back to DSH's human approval. If the external agent is offline, tool calls wait that long first.
 - A pending approval carries the tool name and reason, not a full argument snapshot; decide from the tool, reason, and source.
-- It targets DSH 0.2.x internal APIs and may need adaptation after a DSH upgrade.
+- It targets DSH 0.2.x / 0.3.x internal APIs and may need adaptation after a DSH upgrade.
 
 ## Install
 
 ### Requirements
 
-- DSH 0.2.x (desktop or web profile).
+- DSH 0.2.x or 0.3.x (desktop or web profile; verified on 0.3.0-rc.4).
 - Node.js 20+ for the MCP bridge.
 
 ### Install from a DSH session

@@ -18,7 +18,7 @@ const request = (callId = 'call-1') => ({
   callId,
   toolName: 'shell',
   reason: 'run tests',
-  agent: { session: { id: 'session-1' } },
+  agent: { id: 'session-1' },
 })
 
 test('approval broker takes over, resolves approve once, and falls back after expiry', async () => {

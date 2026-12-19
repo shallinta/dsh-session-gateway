@@ -44,7 +44,7 @@ const setup = async () => {
         },
       })),
     },
-    agents: { list: () => [], get: () => undefined },
+    agents: { list: () => [{ id: 'session-1' }], get: () => undefined },
     sessionController: {
       list: async () => ({ items: [
         { sessionId: 'session-1', blank: false },
@@ -77,6 +77,19 @@ const setup = async () => {
       list: () => ([{ id: 'ws-1', title: 'Workspace One', path: '/tmp/one', sessionIds: ['session-1', 'session-3'] }]),
       archivedSessionIds: ['session-3'],
       pinnedSessionIds: [],
+    },
+    workspaceController: {
+      follow: async function* (signal) {
+        yield {
+          type: 'baseline',
+          value: {
+            items: [{ workspaceId: 'ws-1', title: 'Workspace One', path: '/tmp/one', sessionIds: ['session-1', 'session-3'] }],
+            archivedSessionIds: ['session-3'],
+            pinnedSessionIds: [],
+          },
+        }
+        await new Promise((resolve) => { signal.addEventListener('abort', resolve, { once: true }) })
+      },
     },
   }
   const approvalListeners = []
@@ -390,7 +403,7 @@ test('delegated approvals list, decide, and resolve the approval waterfall', asy
       callId: 'call-1',
       toolName: 'shell',
       reason: 'run tests',
-      agent: { session: { id: 'session-1' } },
+      agent: { id: 'session-1' },
     })
     const listed = await call(env.v1, '/approvals?state=pending', { token: created.raw })
     assert.equal(listed.status, 200)
@@ -423,7 +436,7 @@ test('human approval mode falls through to the next answerer', async () => {
       callId: 'call-human',
       toolName: 'shell',
       reason: 'human decides',
-      agent: { session: { id: 'session-1' } },
+      agent: { id: 'session-1' },
     })
     assert.equal(outcome, 'human')
     const listed = await call(env.v1, '/approvals', { token: created.raw })
