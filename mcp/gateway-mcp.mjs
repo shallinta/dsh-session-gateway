@@ -15,7 +15,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const VERSION = '0.3.1'
+const VERSION = '0.4.0'
 const TOKEN = process.env.DSH_GATEWAY_TOKEN || ''
 
 const normalizeBase = (url) => {
@@ -50,14 +50,15 @@ const TOOLS = [
   },
   {
     name: 'gateway_send',
-    description: 'Queue an input into an authorized session and return a task id. Set wait=true to block for the turn result.',
+    description: 'Send input. Default auto steers into the running parent of this source and session when permitted, otherwise queues. Set queue for a new turn or steer with parentTaskId for a specific turn. Wait returns the task result or steer receipt.',
     inputSchema: {
       type: 'object',
       properties: {
         sessionId: { type: 'string' },
         text: { type: 'string' },
-        deliver: { type: 'string', enum: ['queue', 'steer'] },
+        deliver: { type: 'string', enum: ['auto', 'queue', 'steer'], default: 'auto' },
         parentTaskId: { type: 'string' },
+        idempotencyKey: { type: 'string' },
         wait: { type: 'boolean' },
         timeoutMs: { type: 'number' },
       },
@@ -117,7 +118,11 @@ async function callGateway(method, suffix, body) {
   const json = await response.json().catch(() => ({}))
   if (!response.ok || json.ok === false) {
     const code = json.code || ('HTTP ' + response.status)
-    throw new Error(json.message ? code + ': ' + json.message : code)
+    const error = new Error(json.message ? code + ': ' + json.message : code)
+    error.code = code
+    if (json.task !== undefined) error.task = json.task
+    if (json.taskIds !== undefined) error.taskIds = json.taskIds
+    throw error
   }
   return json
 }
@@ -136,7 +141,7 @@ async function invoke(name, args) {
     if (sessionId === '') throw new Error('sessionId is required')
     const receipt = await callGateway('POST', '/sessions/' + encodeURIComponent(sessionId) + '/messages', {
       text: String(args.text || ''),
-      deliver: args.deliver === 'steer' ? 'steer' : 'queue',
+      deliver: args.deliver ?? 'auto',
       ...(typeof args.parentTaskId === 'string' ? { parentTaskId: args.parentTaskId } : {}),
       ...(typeof args.idempotencyKey === 'string' ? { idempotencyKey: args.idempotencyKey } : {}),
     })
@@ -196,10 +201,15 @@ async function handle(message) {
         result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], isError: false },
       })
     } catch (error) {
+      const structured = error?.task !== undefined || error?.taskIds !== undefined
+      const text = structured ? JSON.stringify({ error: String(error?.message || error), code: error?.code,
+        ...(error.task !== undefined ? { task: error.task } : {}),
+        ...(error.taskIds !== undefined ? { taskIds: error.taskIds } : {}) }, null, 2)
+        : String(error?.message || error)
       send({
         jsonrpc: '2.0',
         id,
-        result: { content: [{ type: 'text', text: String(error?.message || error) }], isError: true },
+        result: { content: [{ type: 'text', text }], isError: true },
       })
     }
     return

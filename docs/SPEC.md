@@ -1,6 +1,6 @@
 # DSH Session Gateway — 设计定稿
 
-状态：0.3.1 已实现 queue 派发、steer、委托审批与 SSE 结果流。本文是契约源头；实现与本文冲突时，先改本文再改代码。
+状态：0.4.0 已实现自动 queue/steer 派发、事件驱动任务跟踪、委托审批、准入限制与 SSE 结果流。本文是契约源头；实现与本文冲突时，先改本文再改代码。
 
 ## 1. 目标
 
@@ -89,49 +89,89 @@ M0 只实现 `sessions:read`；其余 scope 先可签发，接口在 M1–M3 落
 
 - 派发时来源由 token 推导，不接受客户端自报。
 - Task 记录：`{taskId, sourceId, sessionId, status, deliver, createdAt, updatedAt, delivered, turn, result, error}`。
-- 派发前先落盘 `tasks.jsonl`，写成功才 `prompt`。
+- 派发前先落盘 `tasks.json`，写成功才 `prompt`。
 - 取结果、取消、审批决定只认同 Source；别的 Source 查同一个 taskId 返回 404。
 - 换线程就换 Source，也就是换 token。
 
 ## 7. 队列
 
-准入在会话级互斥锁里执行：
+准入在会话级互斥锁里执行，先区分确认未定与已知活动：
 
-1. 取该会话所有非终态网关任务（`queued`、`running`；审批等待挂在任务的 `approval.state` 上）。
-2. 为空 → 接收。
-3. 全部同 Source → 接收；若该 Source 在途数已达 `maxPendingPerSource` → 429 `source-queue-full`。
-4. 出现别的 Source → 409 `session-source-busy`，带 `owner: {name, origin}`、`activeTasks`、`retryAfterMs`。
-5. 任务终态（`completed`、`failed`、`cancelled`、`unknown`）后移出非终态集合；最后一个移出时队列自然空闲。
+1. `deliveryPending` 或 `admissionHold` → 409 `session-delivery-unconfirmed`，带 `taskIds`、`retryable`、`retryAfterMs`；该会话所有新派发都停。
+2. 非终态任务，或 `status:"unknown"` 且 `admissionActive:true` 的行都算活动占用；出现别的 Source → 409 `session-source-busy`。
+3. 其余同 Source 派发在 `maxPendingPerSource` 内可继续；达到上限 → 429 `source-queue-full`。
+4. `admissionActive` 的终态行不会因任务终态自动空闲；只有结束证据或管理接口 `POST /api/session-gateway/admin/tasks/:taskId/release-admission` 按原 taskId 解除。`admissionHold` 同理由人工解除或迟到证据确认。
 
 B 来源被拒绝后不进入服务端等待队列，由调用方自行重试。
 
 ## 8. 投递
 
-- 默认 `queue`：`sessionController.prompt({ requestId: taskId, sessionId, mode: 'queue' })`。
-- `steer` 需同时满足：会话 `allowSteer=true`、显式父 taskId、父任务同 Source 同会话、父回合仍开放。任一不满足：`steer-disabled`、`parent-required`、`parent-invalid`、`parent-turn-closed`。
-- 不开 steer 的会话，`deliver: "steer"` 直接拒，不降级成 queue。
+- 省略 `deliver` 或指定 `"auto"` 时，开启 `allowSteer` 且同来源、同会话有唯一运行中的 queue 父任务，网关自动选择 steer 并核对父回合。没有本来源运行中的父任务或未开启插话时，走正常 queue 准入。其他来源占用和投递未确认仍会阻止派发。
+- 显式 `deliver: "queue"` 始终申请独立排队。显式 `deliver: "steer"` 需要开启插话并指定 `parentTaskId`。自动模式提供父任务 ID 时视为指定插话。
+- 父任务必须属于同一来源和会话，仍在运行且回合开放。多个候选返回 409 `parent-ambiguous`。选定插话后验证失败不改用 queue。
+- 响应 `task.deliver` 返回实际的 `queue` 或 `steer`。自动派发重试同一幂等键时返回原任务，不按新状态重新发送。
 
 ## 9. 结算
 
-沿用 `requestId → user/message.source.rpcId → 自己的 turn → turn/end`：
+网关按 `requestId` 匹配 `user/message.data.source.rpcId`，再按领取时所属的回合查找 `turn/end`。
 
 - 只有 `turn/end.reason.kind === 'completed'` 算成功。
 - 其余 kind 明确失败，可带 `partialResult`。
 - 读不到自己那个 turn 的 `turn/end` → `unknown` + `resend:false`。
-- `api-session/status` 只当一次读日志的机会，不当完成证明。
+- `api-session/status` 只当一次读取宿主会话事件的机会，不当完成证明。
 - M0 不实现取消。官方 cancel 会清整个会话队列。
+
+### 9.1 事件驱动
+
+- 0.3.0-rc.4 用 `sessionController.observeEvent({ address: { kind: 'session', sessionId } }, signal)` 持续订阅；它不激活会话，也没有开场游标。`sessionQuery.observeSession()` 是一次性观察，只用它取基线和游标。
+- 写任务表以后、`prompt` 以前先等到订阅 `ready`。首次订阅检查 `sessionController.state({ sessionId })`：已有本地回合或排队输入时取一次 `observeSession({ projectionMode: 'none' })` + `data.readEvents()` 基线；确认空闲才跳过基线。已有任务、重连或旧宿主取基线。
+- 完整读取覆盖 `seq=0` 到 `cursor`，空会话的 `cursor=-1`。实时订阅从注册后收到的第一条事件开始，首条序号可以大于零。
+- 订阅期间按 `event.seq` 严格递增处理：重复事件跳过，缺口、流结束或 `session/disposed` 中止当前订阅并重新订阅补基线；卸载也会中止正在进行的基线读取。空基线用 `cursor = -1` 表示，未知游标与它分开。最后一个任务进入终态时中止该会话的订阅。
+- 基线返回后先合并订阅缓冲区，再去重、检查缺口和做终态判断；回执不能因为基线慢而被判超时。
+- `agent/inbox/spliced` 只把明确的 `outcome: "canceled"` 当取消；正常领取、编辑、重新插入、next-turn 到 next-step 的移动不能判成取消。每个 tracker 增量维护队列位置，不重复遍历历史。
+- 健康事件流不读会话历史。`ready` 最多等 5 秒，整个连接初始化另有总超时；不响应 abort 的旧迭代器不能阻塞重试。连续订阅失败后进入退避轮询并继续恢复订阅，恢复基线合并成功后立即停掉轮询，旧轮询结果按连接代次丢弃。旧宿主没有 `observeEvent` 时每 2 秒轮询，`wait=true` 和 SSE 在等待超时点补读一次并绕过慢查询退避；超过 60 秒仍排队的任务按 30 秒下限重新补一次基线。steer 按任务独立截止时间检查，回执按事件时间判断是否落在窗口内。断线或缺口会清掉旧连接的取消计时器；`stop()` 后 `ensure`/`settle` 不再建立新订阅。
+- 降级期间的 GET / wait / SSE 读取也按连接代次校验，旧快照不能覆盖恢复后的基线。实时循环用 abort 唤醒，即使迭代器不响应 abort 也能重连并清理取消计时器。失败计数只在连接稳定一段时间后清零；重复 ready 后断线仍要退避。
+- 共享在途读取绑定创建代次，不能跨代复用；读取本身有超时，超时后清掉 `inFlight` 并屏蔽迟到结果。旧宿主也为每条 steer 注册独立截止计时器。
+- 共享读取还必须绑定 `entry` 实例；释放监听时删除并中止所属在途读取。快照结果统一带真实 `observedAt`，共享调用者不各自用调用时间。
+- 已采纳快照记录 `observedAt` 版本，较早快照不能再覆盖较新的确认结果；读取完成时核对自身 abort、创建实例和代次，释放后的迟到结果直接丢弃。
+- 快照先后用严格递增的 `snapshotVersion` 判断，`observedAt` 仍用于超时窗口；订阅基线、普通读取和独立确认共用这份版本表，旧基线不能回退已确认的 `running` 任务及审批。版本表在任务终态和网关停止时清理。
+- 快照是否更旧同时看读取序号和日志末尾 `seq`；同进度的恢复基线可以提交，不会被降级轮询反复抬高版本后饿死。确认采纳的末尾事件序号记在任务上，实时帧追平之前不能把 running 改回 queued。
+- 更短日志快照不能直接算回滚：普通短读只触发重新同步；只有权威完整基线（订阅基线）且时间晚于已接受快照时才确认回滚并递增日志代次。游标未知或尚未追平时，滞后帧也不能改回 queued、触发旧取消或缩短 partialResult。
+- 旧宿主只在最终等待截止点强制补读，普通等待仍受慢查询退避保护。等待 ready 期间停止插件会在 `prompt()` 前取消未派发任务。`prompt()` 抛错后先做有界投递确认和补读，已确认启动/完成的任务保留终态并补 `delivered`。
+- 最终补读必须在截止点之后开始一次新的读取；普通 wait/SSE 中间周期和 steer 普通查询不复用强制 fresh。实时循环只绑定一次 abort 唤醒。
+- 到达截止点后若等待恰好返回，跳过普通结算，只执行一次最终补读。
+- steer 截止确认直接启动独立读取，不复用或等待旧的普通读取。
+- 同一 steer 任务在截止确认结束前保持单飞状态，实时事件和 sync 不能再次启动确认读取或全量读取。
+- `wait=true` 等任务表变更通知，不再每秒调用结算，只在截止点做一次 fresh 补读；SSE 在旧宿主下保留无变更时的周期结算与每 15 秒心跳，已完成任务的 SSE 直接从任务表返回。
 
 ## 10. 审批
 
 - 默认 `delegated`：派发时签发 grant，绑 `sourceId + taskId + sessionId + 版本`，带 TTL 与租约。答复者 `prepend` 接管属于该任务的 ask，只认 `allowed-once`，审计先写。
 - `human`：答复者 `next()`，审批照常弹在会话 UI；外部客户端只看到运行中的任务和审批状态。
 - 委托授权必须能证明 ask 属于这个任务、执行身份完整、官方 ask 身份唯一认领；任一不满足 `next()`，内部异常也 `next()`。
+- 只接管唯一的 `running` 非 steer 任务；`queued` 任务尚未被 DSH 领取，不能用来推断审批归属。任务终态关闭它的待决审批并交回人工链。
+- 提交决定时重新确认任务仍是唯一的 `running` 本来源任务；任务退回 `queued` 时审批作废并交回人工。
+- `queued` 转换由任务表变更直接关闭待决审批（state 为 `superseded`），不等待下一次决定时的校验；任务之后恢复 `running` 也不能复活原 approvalId。
+- 历史审批只允许在相同 `taskId`、`sourceId` 和 `toolName` 下复用；不同任务复用同一 `callId` 不能沿用旧结果。
+- steer 的超时判断只能由截止之后取得的新快照证明；回执事件时间必须有限且满足 `createdAt <= time <= createdAt + 30000`，缺失或在窗口上下界外都不算成功，到期确认读取有超时和最终失败边界。
+- steer 匹配回执还必须满足 `observedTurn === parentTurn`；实际派发前和 `prompt()` 前再次确认父任务、来源和回合。`prompt()` 异常后最多生成 `delivered` 证据的独立有界确认读取。
+- 最后一次父回合读取返回后同步重验父任务运行状态、明确的开放回合编号、来源 `allowSteer` 和网关生命周期。回合编号缺失或不等于 `parentTurn` 时拒绝派发和确认。
+- 投递确认同时检查当前 tracker 中未被撤销的入队证据；确认读取失败也不能把已持久入队的任务判失败。已领取后执行失败保留 `delivered:true`，确认产生终态后统一释放空闲监听。
+- 确认还要检查订阅初始化缓冲中已经收到但尚未合并的入队证据；确认读取和写回绑定监控器 abort 与网关生命周期，旧实例停止后不能再写任务表。queue 也在 `prompt()` 前重验会话授权。
+- 已观察到的队列入队证据保存在任务上，跨重连保留，直到明确移除、领取或可信新基线取代；steer 初始化缓冲里的回执按同一时间窗、领取时所属回合和 rpcId 校验后可以在补读失败时完成。截止确认超时会中止所属读取再开放重试。
+- 连接丢弃缓冲前，会从 tracker 已消费前缀和剩余缓冲收拢逐任务投递证据；截止确认在无回执快照写失败前先核实缓冲回执。缓冲 steer 回执还要求整数 seq。
+- prompt 调用前持久化待确认阶段；重启后做有界复核，能确认则结算，明确拒绝收为 failed，证据不足收为 unknown（resend:false），不自动重发。
+- DSH 0.3.0-rc.4 的 `user/message` 不带 `turn`。网关以消息到达时已经开始且尚未结束的回合为准。兼容事件若显式带回合号，则检查该值。缺少归属时不得借用后续回合或直接填入 `parentTurn`。
+
+网关在读取请求体前记录实例代次；停止时同步取消尚未 `prompt()` 的任务，之后的过期请求只读回 503，不再写任务表。所有异步派发和确认写回都校验实例代次。
 - grant 过期/撤销/身份变化/失联 → 有界收口，退回人审，不凭超时放行。
 - M0 只登记模式，不实现审批链。
 
 ## 11. 连接记录
 
-每个通过认证的请求写一行 `connections.jsonl`：
+`lib/records.js` 异步记录连接和审计信息。仅管理页查看记录时读取这两个文件。设置 `records: false` 或移除该模块后，两处记录查询返回空列表。写入失败不改变请求、授权、审批或任务结果。
+
+每条连接记录在 `connections.jsonl` 中占一行。
 
 ```json
 { "ts": "…", "sourceId": "…", "sourceName": "…", "tokenId": "…",
@@ -140,7 +180,7 @@ B 来源被拒绝后不进入服务端等待队列，由调用方自行重试。
 ```
 
 - 失败也记：401、429、409。
-- 计数按 token 与 Source 汇总：总请求、今日请求、401 次数、最后使用、最后 IP。
+- 每次请求结束后，网关独立更新来源与令牌的请求数、失败数、最近请求时间和地址，随 `state.json` 保存。升级后从已有状态中的统计或零开始，不读取历史记录回填。
 - 管理面的写操作也记连接，但 3 秒一次的只读轮询不记。
 
 ## 12. 存储
@@ -149,11 +189,11 @@ B 来源被拒绝后不进入服务端等待队列，由调用方自行重试。
 
 | 文件 | 内容 |
 |---|---|
-| `state.json` | sources（每项带自己的 grants 和 tokenFile 元数据）、tokens |
+| `state.json` | sources（含 grants、tokenFile 元数据）、tokens 及各自的请求统计 |
 | `connections.jsonl` | 认证请求记录 |
 | `audit.jsonl` | 配置变更与决定 |
 | `endpoint.json` | `{origin, api, version, updatedAt}` |
-| `tasks.jsonl` | M1 起使用 |
+| `tasks.json` | M1 起使用 |
 
 目录 0700，文件 0600。写入用临时文件 + rename。
 
@@ -186,7 +226,7 @@ B 来源被拒绝后不进入服务端等待队列，由调用方自行重试。
 |---|---|---|---|
 | GET | `/v1/me` | sessions:read | 当前来源与 scope |
 | GET | `/v1/sessions` | sessions:read | 该来源已授权的会话 |
-| POST | `/v1/sessions/:id/messages` | sessions:send | queue / steer 派发；未授权 404 |
+| POST | `/v1/sessions/:id/messages` | sessions:send | 自动选择或显式指定 queue / steer 派发；未授权 404 |
 | GET | `/v1/tasks/:id` | tasks:read | 已实现；`wait=true` 等到回合结束 |
 | GET | `/v1/tasks/:id/stream` | tasks:read | SSE：status / progress / approval / result |
 | GET | `/v1/approvals` | approvals:decide | 待决/已决审批列表 |
@@ -201,7 +241,7 @@ B 来源被拒绝后不进入服务端等待队列，由调用方自行重试。
 |---|---|
 | `gateway_me` | 当前来源与 scope |
 | `gateway_sessions` | 该来源已授权的会话 |
-| `gateway_send` | queue / steer 派发，返回 taskId |
+| `gateway_send` | 自动选择或显式指定 queue / steer 派发，返回 taskId |
 | `gateway_approvals` | 待决/已决审批列表 |
 | `gateway_approval_decide` | 批准或拒绝一条审批 |
 | `gateway_task` | 按 taskId 查任务，可 wait |
@@ -236,3 +276,10 @@ B 来源被拒绝后不进入服务端等待队列，由调用方自行重试。
 - M1：queue 派发、任务结算、来源队列、转写读取（queue 派发与结算已实现；转写读取待补）。MCP 的 `gateway_send` / `gateway_task` 已接上。
 - M2：steer、SSE（0.3.0 已实现）。
 - M3：委托审批 broker、一次性决定、超时回退（0.3.0 已实现；更强 grant 指纹待补）。
+
+### 9.x ADR 0001 准入限制
+
+- 任务进入 `confirming` 后若投递状态未明，`deliveryPending:true` 会使新 queue/steer 派发被拒（`session-delivery-unconfirmed`），与其它来源的活动任务互斥分开。
+- 确认失败且预算耗尽收 `unknown/resend:false` 并保留 `admissionHold:true`；后续迟到证据可把占用转成 `admissionActive:true`，任务仍是 `unknown`。
+- 管理接口 `POST /api/session-gateway/admin/tasks/:taskId/release-admission` 可按任务人工解除 `admissionHold` 和 `admissionActive`。
+- 旧任务表里 `unknown` 且没有 `admissionHold` 字段的行，加载时按保守限制 `admissionHold:true` 处理。

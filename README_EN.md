@@ -6,7 +6,7 @@ Expose **existing** DeepSeek Harness (DSH) sessions to external agents through a
 
 External agents can read authorized sessions, dispatch input, and wait for results over HTTP or MCP. You decide who can connect, which sessions they can reach, and what they can do — and you can revoke access at any time.
 
-> Version 0.3.1: supports queue, steer, delegated approvals, and streamed results.
+> Version 0.4.0: supports automatic queue/steer dispatch, event-driven task tracking, delegated approvals, and streamed results.
 
 ## What it does
 
@@ -166,15 +166,15 @@ curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/me"
 curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/sessions"
 ```
 
-`/v1/me` reports steer, delegated approvals, and SSE availability under `features`.
+`/v1/me` reports steer, delegated approvals, and SSE availability under `features`; `eventFeed` and `taskMonitor` identify native event subscriptions versus the old-host poller.
 
-Dispatch input:
+Omit `deliver` or pass `"auto"`. When mid-turn input is enabled, the gateway steers into this source’s single running parent in the target session. Otherwise it requests a queued turn. Set `deliver: "queue"` for an independent turn. The response reports the actual mode in `task.deliver`.
 
 ```sh
 curl -X POST \
   -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"text":"Continue with step 3","deliver":"queue"}' \
+  -d '{"text":"Continue with step 3"}' \
   "$DSH_GATEWAY_URL/v1/sessions/<sessionId>/messages"
 ```
 
@@ -289,7 +289,7 @@ Tools:
 | 409 `session-archived` | The session is archived | Unarchive it or pick another session |
 | 403 `steer-disabled` | The session grant does not allow mid-turn input | Enable "Allow mid-turn input" on the card |
 | 400 `parent-required` | steer without a parent task | Pass `parentTaskId` |
-| 409 `parent-invalid` / `parent-not-running` / `parent-turn-closed` | The parent is not this source's running task, or its turn is closed | Wait for it to run, or use queue |
+| 409 `parent-invalid` / `parent-not-running` / `parent-turn-closed` / `parent-turn-unknown` | The parent is not this source's running task, its turn is closed, or the parent turn cannot be confirmed | Check the parent task before retrying |
 | 409 `approval-not-pending` | The approval was already decided or expired | Re-list approvals |
 | 429 `source-queue-full` | Per-source pending cap reached | Wait for existing tasks |
 | 429 `rate-limited` / `too-many-failures` | Rate limited or auth backoff | Back off and retry |
@@ -298,7 +298,7 @@ Tools:
 
 ### Pieces
 
-- **Host plugin** (`index.js` + `lib/`): rides DSH's `webServer`, serves the admin and v1 APIs, and calls DSH's `sessionController` service (`@deepseek-ai/dsh-api-session-controller`), `sessionQuery.readSession()`, and other host services in-process.
+- **Host plugin** (`index.js` + `lib/`): rides DSH's `webServer`, serves the admin and v1 APIs, and calls DSH's `sessionController` service (`@deepseek-ai/dsh-api-session-controller`), `sessionQuery.observeSession()`, and other host services in-process.
 - **Client plugin** (`client.js`): the settings page and sidebar panel that manage cards, session grants, and connection records.
 - **MCP bridge** (`mcp/gateway-mcp.mjs`): a zero-dependency stdio process that forwards MCP tool calls to the same HTTP API.
 - **Agent skill** (`skill/`): installed into `~/.agents/skills` for external agents.
@@ -325,15 +325,20 @@ sessionController.prompt({
 ```
 
 3. DSH queues the input in the session's durable queue.
-4. Every 2 seconds (and on each status read) the gateway reads the session log and correlates `requestId → user/message.source.rpcId → its own turn → turn/end`:
+4. After the task row is persisted and before dispatch, the gateway subscribes with `sessionController.observeEvent`. Events settle tasks sequentially by `seq`. Existing tasks, reconnects, and old hosts read one baseline with `sessionQuery.observeSession({ projectionMode: 'none' })` + `readEvents()`. Settlement still follows `requestId → user/message.source.rpcId → its own turn → turn/end`:
    - Only `turn/end.reason.kind === 'completed'` counts as success.
    - Any other kind is a failure with a reason.
    - Without evidence the task stays unconfirmed; the gateway does not guess.
-5. `GET /v1/tasks/:id?wait=true` polls within the same request; `GET /v1/tasks/:id/stream` streams status, progress, and the result over SSE.
+   - An `agent/inbox/spliced` with `outcome: "canceled"` marks the removed queue task `cancelled` / `inbox-canceled`. Edits, reinserts, claims, and moves to steer are not treated as cancellations.
+5. `GET /v1/tasks/:id?wait=true` waits within the same request; `GET /v1/tasks/:id/stream` streams status, progress, and the result over SSE. Both wake on task-table change notifications.
+
+New tasks subscribe and reach `ready` before `prompt`, so no event after dispatch is missed. A first subscription checks `sessionController.state()`: if a local turn or queued input already exists it reads one baseline; an idle session skips it. A healthy subscription never reads session history. Duplicate events are skipped by `seq`; a gap or disconnect re-subscribes and reads one baseline. Buffered subscription events are merged before timeout or terminal decisions. Waiting for `ready` times out at 5 seconds; connection initialization has an overall timeout covering `state` and the baseline too. Repeated subscription failures degrade to a backoff poll, which stops as soon as a connection recovers and merges its baseline; failure counts reset only after the connection has stayed healthy for a stable period. Degraded on-demand reads are checked against the connection generation, so an old snapshot cannot override a recovered baseline. The last terminal task aborts that session's listener; `session/disposed` wakes the live loop even on an iterator that ignores abort, aborts the current subscription and any in-flight baseline read, and discards old cancellation timers. Hosts without `observeEvent` fall back to a 2-second poll, with one catch-up read that bypasses the slow-query cooldown only at the final wait deadline; ordinary waits keep the backoff. Tasks still queued after 60 seconds re-baseline at a 30-second minimum as a slow correction.
+
+If the gateway stops while dispatch is waiting for `ready`, the dispatch rechecks lifecycle before calling `prompt()` and cancels the undispatched task. If `prompt()` throws, the gateway performs a bounded delivery confirmation and log read; when events already confirm that the task started or completed it fills in `delivered` and preserves that state instead of writing `failed`.
 
 The queue is **source-owned**: while source A has unfinished tasks in a session, source B gets 409 until A's queue drains. A source may queue several tasks, bounded by the card's pending limit.
 
-**steer** does not start a turn. It requires the parent task to belong to the same source and session, still be running, and its turn to have no `turn/end`; then it calls `prompt({ mode: 'steer' })`. The steer task is only a receipt: once its own `user/message.source.rpcId` appears in the log it becomes `completed`, `resultScope` is `parent-task`, and the parent still owns the final result. If no receipt appears within 30 seconds the steer task fails with `steer-receipt-unconfirmed`.
+**steer** does not start a turn. It requires the parent task to belong to the same source and session, still be running, and its turn to have no `turn/end`; then it calls `prompt({ mode: 'steer' })`. The steer task is only a receipt: once its own `user/message.data.source.rpcId` appears in the open parent turn it becomes `completed`, `resultScope` is `parent-task`, and the parent still owns the final result. Every steer has its own 30-second deadline; at that point the gateway reads once to confirm the receipt. A receipt whose event time is missing or falls outside the window does not count. Without a receipt, only a snapshot started after the deadline can prove timeout; the confirmation read itself has a timeout and final failure boundary. A failed steer uses `steer-receipt-unconfirmed`.
 
 ### Delegated approvals
 
@@ -345,16 +350,16 @@ ctx.on('approval/request', (req, next) => approvals.handle(req, next), { prepend
 
 It takes over only when all of these hold:
 
-- exactly one active task of this source owns the session;
+- exactly one non-steer task of this source is `running`; a `queued` task has not been admitted by DSH, so it is not used to claim an approval;
 - the session grant is `delegated`;
 - the source still has an active token with `approvals:decide`;
 - the request has a usable `callId`.
 
-The listener then returns a pending Promise and records an `approvalId`. `POST /v1/approvals/:id/decide` resolves it with `approve` or `reject`; DSH receives `allowed-once` or `rejected` and continues. Decisions are one-shot. Timeout, cancellation, or a finished task closes the pending state; on timeout the listener calls `next()` and hands the request back to the human chain. When ownership cannot be proven, it always calls `next()`.
+The listener then returns a pending Promise and records an `approvalId`. `POST /v1/approvals/:id/decide` resolves it with `approve` or `reject`; DSH receives `allowed-once` or `rejected` and continues. Decisions are one-shot and revalidate that the task is still the unique `running` owner for this source. Timeout, cancellation, or a finished task closes the pending state; a task reverting to `queued` invalidates the approval, and a terminal task calls `next()` to hand it back to the human chain. When ownership cannot be proven, it always calls `next()`.
 
 ### Result stream
 
-`GET /v1/tasks/:id/stream` is an SSE view. Every second it runs the same `settleTask`, then emits status changes, `partialResult` deltas, approval state, and the final `result`. It does not change the task table or store extra text; closing the connection stops the stream.
+`GET /v1/tasks/:id/stream` is an SSE view. It listens to task-table changes and emits status changes, `partialResult` deltas, approval state, and the final `result`. With no change it sends a heartbeat every 15 seconds and reads no session log. It does not store extra text; closing the connection stops the stream.
 
 ### Skill installation
 
@@ -373,7 +378,8 @@ The installer copies `skill/dsh-session-gateway/SKILL.md` to `~/.agents/skills/d
 ```
 index.js                 Host plugin entry
 client.js                Settings page / sidebar panel
-lib/store.js             Sources, tokens, grants, connection records
+lib/store.js             Sources, tokens, grants, request counters
+lib/records.js           Optional connection and audit records (disable with records: false)
 lib/tasks.js             Task table
 lib/approvals.js         Delegated approval broker
 lib/gateway.js           HTTP routes, dispatch, settlement

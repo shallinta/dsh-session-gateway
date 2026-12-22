@@ -6,7 +6,7 @@
 
 外部 Agent 通过 HTTP 或 MCP 读取授权的会话、派发输入、按 taskId 等结果。你在插件页决定谁能连、能连哪些会话、能做什么，也可以随时撤销。
 
-> 当前版本 0.3.1：支持 queue、steer、委托审批与结果流式推送。
+> 当前版本 0.4.0：支持自动 queue/steer 派发、事件驱动任务跟踪、委托审批与结果流式推送。
 
 ## 作用
 
@@ -166,15 +166,15 @@ curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/me"
 curl -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" "$DSH_GATEWAY_URL/v1/sessions"
 ```
 
-`/v1/me` 的 `features` 会报告 steer、委托审批和 SSE 是否已启用。
+`/v1/me` 的 `features` 会报告 steer、委托审批和 SSE 是否已启用；`eventFeed` 和 `taskMonitor` 说明当前是原生事件订阅还是旧宿主轮询。
 
-派发一条输入：
+默认省略 `deliver`，也可以传 `"auto"`。勾选「允许中途插话」后，网关会把消息插入本来源在目标会话中唯一正在运行的父任务。没有这样的任务，或未开启插话时，消息按正常规则排队。要独立执行，传 `deliver: "queue"`。响应中的 `task.deliver` 显示实际发送方式。
 
 ```sh
 curl -X POST \
   -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"text":"继续推进第 3 步","deliver":"queue"}' \
+  -d '{"text":"继续推进第 3 步"}' \
   "$DSH_GATEWAY_URL/v1/sessions/<sessionId>/messages"
 ```
 
@@ -199,7 +199,7 @@ curl -X POST \
   "$DSH_GATEWAY_URL/v1/sessions/<sessionId>/messages"
 ```
 
-要求会话授权打开「允许中途插话」、父任务仍在运行、父回合还没结束。steer 任务返回自己的 taskId；它的 `completed` 只表示回执已经落进父回合，结果仍在父任务上，`result` 为 `null`。
+指定插话要求授权开启、父任务仍在运行且父回合开放。选定插话后若校验失败，不会自动改为排队。steer 任务返回自己的 taskId；它的 `completed` 只表示回执已经落进父回合，结果仍在父任务上，`result` 为 `null`。
 
 #### 委托审批
 
@@ -289,7 +289,7 @@ curl -N -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
 | 409 `session-archived` | 会话已归档 | 取消归档或换会话 |
 | 403 `steer-disabled` | 这条会话授权没开中途插话 | 在卡片里打开「允许中途插话」 |
 | 400 `parent-required` | steer 没给父任务 | 传 `parentTaskId` |
-| 409 `parent-invalid` / `parent-not-running` / `parent-turn-closed` | 父任务不属于这个来源/会话、还没运行，或回合已结束 | 等父任务运行，或改用 queue |
+| 409 `parent-invalid` / `parent-not-running` / `parent-turn-closed` / `parent-turn-unknown` | 父任务不属于这个来源/会话、还没运行、回合已结束或无法确认父回合 | 确认目标父任务，避免自动重发 |
 | 409 `approval-not-pending` | 审批已被处理或过期 | 重新拉审批列表 |
 | 429 `source-queue-full` | 同源在途任务到上限 | 等已有任务结束 |
 | 429 `rate-limited` / `too-many-failures` | 限流或认证失败退避 | 退避后重试 |
@@ -298,7 +298,7 @@ curl -N -H "Authorization: Bearer $DSH_GATEWAY_TOKEN" \
 
 ### 组件
 
-- **Host 插件**（`index.js` + `lib/`）：挂在 DSH 的 `webServer` 上，提供管理面和 v1 API；在进程内调用 DSH 的 `sessionController` 服务（`@deepseek-ai/dsh-api-session-controller`）、`sessionQuery.readSession()` 等宿主服务。
+- **Host 插件**（`index.js` + `lib/`）：挂在 DSH 的 `webServer` 上，提供管理面和 v1 API；在进程内调用 DSH 的 `sessionController` 服务（`@deepseek-ai/dsh-api-session-controller`）、`sessionQuery.observeSession()` 等宿主服务。
 - **Client 插件**（`client.js`）：设置页和侧边栏面板，管理授权卡片、会话授权、连接记录。
 - **MCP 桥**（`mcp/gateway-mcp.mjs`）：零依赖 stdio 进程，把 MCP 工具调用转发到同一套 HTTP。
 - **Agent 技能**（`skill/`）：安装到 `~/.agents/skills`，给外部 Agent 看。
@@ -325,15 +325,20 @@ sessionController.prompt({
 ```
 
 3. DSH 把这条输入排进会话自己的 durable queue。
-4. 后台每 2 秒（以及每次查询时）读会话日志，按 `requestId → user/message.source.rpcId → 自己的 turn → turn/end` 结算：
+4. 任务表落盘后，派发前先订阅该会话的 `sessionController.observeEvent`。事件按 `seq` 顺序增量结算；已有任务、断线或旧宿主用 `sessionQuery.observeSession({ projectionMode: 'none' })` + `readEvents()` 取一次基线。结算仍按 `requestId → user/message.source.rpcId → 自己的 turn → turn/end`：
    - 只有 `turn/end.reason.kind === 'completed'` 算成功。
    - 其他 kind 算失败，带原因。
    - 读不到证据时保持未确认，不猜。
-5. `GET /v1/tasks/:id?wait=true` 在同一请求里轮询到终态或超时；`GET /v1/tasks/:id/stream` 用 SSE 推送状态、增量和结果。
+   - `agent/inbox/spliced` 的 `outcome: "canceled"` 会把被移出的队列任务置为 `cancelled` / `inbox-canceled`；编辑、重新入队、领取和切成 steer 不误判。
+5. `GET /v1/tasks/:id?wait=true` 在同一请求里等待到终态或超时；`GET /v1/tasks/:id/stream` 用 SSE 推送状态、增量和结果。两者都由任务表变更通知唤醒。
+
+新任务在 `prompt` 前完成订阅 `ready`，不会漏掉派发后首个事件。首次订阅会看 `sessionController.state()`：已有本地回合或排队输入时先读基线，空闲才跳过。健康订阅不读会话历史；事件重复按 `seq` 跳过，缺口或断线重新订阅并补一次基线；基线读完后先合并订阅缓冲，再判超时和终态。`ready` 等待 5 秒超时，连接初始化另有总超时，`state` 和基线读取也受它约束；连续订阅失败后退避轮询，恢复并完成基线后立即停止轮询，短连接的失败计数要等连接稳定后才清零。共享在途读取同时绑定监听实例和连接代次，释放实例会中止它名下的在途读取；读取携带同一个 `observedAt`，所有共享调用者使用这个快照开始时间，先后顺序则由严格递增的 `snapshotVersion` 判断。订阅基线也走同一套版本检查，旧基线不能把已确认的 `running` 任务改回排队。最后一个任务终结时中止该会话的监听；`session/disposed` 会在不响应 abort 的迭代器上也唤醒实时循环，中止当前订阅和正在读取的基线，旧连接的取消计时器一并作废。取消稳定期在历史读取里按快照开始时间计算，在实时事件里从实际收到开始算，不把读取耗时和传输延迟算进去。没有 `observeEvent` 的 DSH 旧宿主退回每 2 秒轮询，steer 也有独立的截止计时器；同一任务在到期确认结束前不会启动第二个确认读取；`wait=true` 和 SSE 到达截止点后只做一次最终补读，普通等待仍受退避保护。超过 60 秒仍排队的任务每 30 秒重新补一次基线，属于低频纠错。
+
+等待 `ready` 期间如果网关已经停止或会话授权被撤销，派发会在调用 `prompt()` 前检查生命周期、授权并取消任务。`prompt()` 抛错时会做一次带独立时间预算的宿主事件读取以确认投递；只按有效证据推进，已经确认启动或完成就补上 `delivered` 并保留终态，不写成 `failed`。明确仍在持久队列里的 `agent/inbox/spliced` 插入也算投递成功；即使这次独立确认读取失败，当前有效 tracker 或订阅初始化缓冲中的入队证据仍然有效。已领取后执行失败保留 `delivered:true`。确认和写回都绑定当前网关生命周期，停止后的旧实例不再写任务表。steer 在真正调用 `prompt()` 前会再次确认父任务、来源和父回合；最后一次读取返回后会同步重验任务状态、明确的回合编号、来源授权和网关生命周期，回执必须自带明确的回合编号并属于指定的 `parentTurn`，回合不明确就拒绝。
 
 队列是**来源独占**的：同一会话里，A 来源有未结束任务时，B 来源会被 409 拒绝，直到 A 的队列清空。同来源可以排多个，受每张卡片的在途上限限制。
 
-**steer** 不另起回合。它要求父任务属于同一来源、同一会话，仍在运行，且父回合没有 `turn/end`；然后调用 `prompt({ mode: 'steer' })`。steer 任务只负责回执：日志里出现它自己的 `user/message.source.rpcId` 就算 `completed`，`resultScope` 是 `parent-task`，最终结果仍由父任务结算。30 秒内没看到回执，steer 任务标记为 `failed` 和 `steer-receipt-unconfirmed`。
+**steer** 不另起回合。它要求父任务属于同一来源、同一会话，仍在运行，且父回合没有 `turn/end`；然后调用 `prompt({ mode: 'steer' })`。steer 任务只负责回执：宿主事件中出现它自己的 `user/message.data.source.rpcId` 且领取时属于指定父回合才算 `completed`，`resultScope` 是 `parent-task`，最终结果仍由父任务结算。每个 steer 有独立的 30 秒截止时间，到点会读取一次会话确认；回执事件时间必须落在窗口内，缺失时间或属于其他回合都不算成功。没有回执时，只有截止之后开始的新快照才能证明超时；到期确认读取本身有超时和最终失败边界。标记为失败时错误为 `steer-receipt-unconfirmed`。
 
 ### 委托审批
 
@@ -345,16 +350,16 @@ ctx.on('approval/request', (req, next) => approvals.handle(req, next), { prepend
 
 只有同时满足这些条件才接管：
 
-- 会话里恰好有一个本来源的活跃任务；
+- 会话里恰好有一个本来源、状态为 `running` 的非 steer 任务；`queued` 任务尚未被 DSH 领取，不据此接管审批；
 - 这条会话的授权是 `delegated`；
 - 来源仍有带 `approvals:decide` 的有效 token；
 - 能定位到 `callId`。
 
-接管后，监听器返回一个挂起的 Promise，并向审批列表写入 `approvalId`。`POST /v1/approvals/:id/decide` 用 `approve` 或 `reject` 解决它，DSH 收到 `allowed-once` 或 `rejected` 继续执行。决定是一次性的；超时、取消或任务已经结束都会关闭待决状态，超时则调用 `next()` 交回人工链。无法证明归属时始终 `next()`，不吞掉人工审批。
+接管后，监听器返回一个挂起的 Promise，并向审批列表写入 `approvalId`。`POST /v1/approvals/:id/decide` 用 `approve` 或 `reject` 解决它，DSH 收到 `allowed-once` 或 `rejected` 继续执行。决定是一次性的，提交时会重新确认任务仍是唯一的 `running` 本来源任务；任务退回 `queued`、超时、取消或结束都会关闭待决状态，任务进入终态时会调用 `next()` 交回人工链。相同 `callId` 的历史记录只在原任务、原来源和原工具名都相同时复用。无法证明归属时始终 `next()`，不吞掉人工审批。
 
 ### 结果流
 
-`GET /v1/tasks/:id/stream` 是一个 SSE 视图。服务端每秒调用同一套 `settleTask`，把状态变化、`partialResult` 增量、审批状态和最终 `result` 写成事件。它不改变任务表，也不额外保存文本；连接断开就停止推送。
+`GET /v1/tasks/:id/stream` 是一个 SSE 视图。它订阅任务表变更，把状态变化、`partialResult` 增量、审批状态和最终 `result` 写成事件；没有变更时每 15 秒发一次心跳，不读会话日志。它不额外保存文本，连接断开就停止推送。
 
 ### 技能安装
 
@@ -373,15 +378,21 @@ ctx.on('approval/request', (req, next) => approvals.handle(req, next), { prepend
 ```
 index.js                 Host 插件入口
 client.js                设置页/侧边栏面板
-lib/store.js             来源、token、授权、连接记录
+lib/store.js             来源、token、授权、请求统计
+lib/records.js           可选的连接和审计记录（records: false 可关闭）
 lib/tasks.js             任务表
 lib/approvals.js         委托审批 broker
 lib/gateway.js           HTTP 路由与派发/结算
+lib/task-writer.js       生命周期与状态迁移的单一写入口
+lib/task-progress.js     快照账本与任务进度结算
+lib/task-evidence.js     回执与终态的共享规则
+lib/task-monitor.js      订阅、基线、计时器与缓冲
 lib/tokenfile.js         token 配置文件
 lib/skill.js             技能安装器
 mcp/gateway-mcp.mjs      MCP stdio 桥
 skill/                   Agent 技能
 docs/SPEC.md             设计定稿
+docs/ARCHITECTURE.md     任务状态分层与不变量
 test/                    node:test 测试
 ```
 

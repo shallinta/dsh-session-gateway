@@ -108,3 +108,26 @@ test('mcp bridge forwards approval list and decision calls', async () => {
     await new Promise((resolve) => server.close(resolve))
   }
 })
+
+test('MCP sends auto by default and preserves explicit queue and steer', async () => {
+  const received = []
+  const server = http.createServer(async (request, response) => {
+    let raw = ''
+    for await (const part of request) raw += part
+    received.push(JSON.parse(raw))
+    response.writeHead(202, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ ok: true, task: { taskId: 'child' } }))
+  })
+  const port = await new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)))
+  try {
+    for (const opts of [{}, { deliver: 'queue' }, { deliver: 'steer', parentTaskId: 'parent' }]) {
+      const args = { sessionId: 'test', text: 'message', ...opts }
+      const result = await run([{ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'gateway_send', arguments: args } }], {
+        DSH_GATEWAY_URL: 'http://127.0.0.1:' + port + '/api/session-gateway', DSH_GATEWAY_TOKEN: 'test-token',
+      })
+      assert.equal(JSON.parse(result).result.isError, false)
+    }
+    assert.deepEqual(received.map(r => r.deliver), ['auto', 'queue', 'steer'])
+    assert.equal(received[2].parentTaskId, 'parent')
+  } finally { await new Promise(resolve => server.close(resolve)) }
+})

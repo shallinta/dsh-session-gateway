@@ -2,7 +2,41 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。日期使用本地日期。
 
-## [Unreleased]
+## [0.4.0] - 2026-12-22
+
+### 升级注意
+
+- `deliver` 默认由 `queue` 改为 `auto`。会话开启「允许中途插话」，且本来源在目标会话有唯一 `running` 的 queue 父任务时，网关自动补 `parentTaskId` 并走 steer；空闲、仅有排队任务、仅本地用户在运行或未开启插话时，走正常 queue 准入。开启「允许中途插话」不代表所有消息都强制 steer。
+- 显式 `deliver: "queue"` 仍独立排队；显式 `deliver: "steer"` 仍必须指定合法父任务；`auto` 带 `parentTaskId` 时也按指定的父任务插话。出现多个候选返回 409 `parent-ambiguous`；已选中 steer 后校验失败不会自动重发或改投 queue。
+- 以响应中的 `task.deliver` 为准判断实际发送方式。steer 任务的 `completed` 只代表回执已落入父回合，最终结果仍归父任务。
+- 新增投递未定与会话准入状态：`unknown` 任务带 `resend: false`，`admissionHold` / `admissionActive` 会阻止不应该进行的派发。不要重发 `unknown` 任务；管理端可按 taskId 解除占用。旧任务表中没有 `admissionHold` 的 `unknown` 行按保守占用加载。
+- 事件模式基于 DSH 0.3.0-rc.4 的 `observeEvent`；没有该接口的旧宿主自动回退轮询。`engines.dsh` 的宿主兼容范围未变。
+
+### Added
+
+- `auto` 发送策略和自动父任务选择；HTTP 和 MCP 的 `gateway_send` 默认都可以省略 `deliver`。
+- 每个有活动任务的会话共享一条 `observeEvent` 订阅：先等 `ready`，必要时读取基线，合并初始化缓冲后再按 `seq` 增量处理。断线、序号缺口和 `session/disposed` 会重连并补基线，连续失败进入退避轮询，恢复后停止轮询。
+- `/v1/me` 的 `features` 增加 `eventFeed` 和 `taskMonitor`。
+- 准入限制与人工解除：`deliveryPending` / `admissionHold` 表示投递未确认；迟到的领取或入队证据可把 unknown 任务转为 `admissionActive`，后者按来源互斥。管理接口 `POST /api/session-gateway/admin/tasks/:taskId/release-admission` 可按任务解除占用。
+- `lib/records.js`：连接和审计记录改为异步、可选的旁路；配置 `records: false`、模块缺失或写入失败都不影响登录、授权、派发、审批或任务逻辑。来源和令牌的请求统计单独随 `state.json` 持久化，不再从历史记录回填。
+
+### Changed
+
+- 任务状态统一到每会话一份共享状态和 reducer 规则；任务、游标、快照准入、审批归属与准入占用一起判定。任务表写入统一经过 `task-writer`，一批变动由 `commitBatch` 一次保存；保存失败后全局停写。
+- 任务归属按 `user/message.source.rpcId` 匹配，并使用领取当时已开放的回合；不再要求源消息自带 `data.turn`，也不会借用未来回合。steer 仍需显式、仍有效的父回合，并保留来源、时间窗和每条 30 秒的独立回执截止确认。
+- 重写任务监控：合并读取与超时取消、队列位置计算、任务结算和回执确认，去掉重复缓存、实时事件的第二套等待队列及整份会话状态深拷贝。`lib/task-monitor.js` 从 1521 行减至 802 行，`lib` 合计从 4885 行减至 4204 行；无新增第三方依赖。
+- `wait=true` 和 SSE 由任务表变更通知唤醒；正常事件流不再每 2 秒重读完整会话。SSE 保留 15 秒心跳；旧宿主保留长期排队任务的低频补查，旧宿主共享读取和队列移动/取消识别保持可用。
+- 界面提示、HTTP 与 MCP 的 `deliver` 说明、仓库及已安装的 Agent 技能、中英文 README 和 `docs/SPEC.md` 均已同步为 `auto` 语义。
+
+### Fixed
+
+- 任务创建先落盘 `preparing`，`prompt` 前转为 `confirming`；`prompt` 返回或抛错都不会覆盖已经由事件确认的运行、完成或失败状态。投递不确定时改用有界确认，过期后保留 `unknown` / `resend: false` 及准入占用，不自动重发；重启只恢复能够核实的结果。
+- 审批只接管唯一正在运行且回合明确的本来源任务；决定前重新核对任务、父回合和日志代次。任务退出运行、归属变化、归属变成未知或审批历史失效时，旧 pending 审批会被关闭并交回人工，旧的一次性批准不会在新回合复用；审批决定保存失败时不会提前向宿主释放 `allowed-once`。
+- 同一幂等键的并发请求只会派发一次并返回同一个 taskId；跨会话、发送方式或父任务不一致时返回 409。任务表批量写入使用候选状态验证状态迁移，异常保存会回滚内存并触发停写。
+- 事件流处理补齐初始化缓冲、序号缺口、重连和取消：被明确取消的队列任务能正确结束，移动、重新入队和正常领取不会被误判为取消；重复 rpcId 采用首条有效候选；缺口未补齐前不把候选当作不可逆的完成回执。
+- wait/SSE 在停写时立即结束等待，不再追加误导性的超时错误；停写期间不重试写入或继续派发。SSE、`wait=true` 的终态和正文与任务表保持一致。
+
+验证：`node --test test/*.test.mjs`，179 项全部通过。
 
 ## [0.3.1] - 2026-12-20
 
@@ -72,3 +106,5 @@
 [0.3.0]: https://github.com/shallinta/dsh-session-gateway/releases/tag/v0.3.0
 [0.2.1]: https://github.com/shallinta/dsh-session-gateway/commit/a552eff
 [0.2.0]: https://github.com/shallinta/dsh-session-gateway/commit/becf489
+
+[0.4.0]: https://github.com/shallinta/dsh-session-gateway/releases/tag/v0.4.0

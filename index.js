@@ -48,7 +48,7 @@ export function apply(ctx, config = {}) {
       ? config.dir
       : process.env.DSH_SESSION_GATEWAY_DIR || path.join(os.homedir(), '.dsh', 'session-gateway'),
   )
-  const store = createStore({ dir })
+  const store = createStore({ dir, records: config.records })
   const packageDir = path.dirname(fileURLToPath(import.meta.url))
   const agentsHome = process.env.DSH_AGENTS_HOME || process.env.AGENTS_HOME || path.join(os.homedir(), '.agents')
   const skillDir = path.join(agentsHome, 'skills', 'dsh-session-gateway')
