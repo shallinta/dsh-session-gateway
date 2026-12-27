@@ -1,6 +1,6 @@
 # 任务状态与进度
 
-> 目标架构见 [ADR 0001](adr/0001-single-reducer-atomic-commit.md)；本文描述当前实现，0.4.0 已按该 ADR 迁移。
+> 目标架构见 [ADR 0001](adr/0001-single-reducer-atomic-commit.md)；本文描述当前实现，0.4.1 已按该 ADR 迁移。
 
 这份说明约束几处并发写入的边界。新增读取路径或计时器前，先确认它属于哪一层，以及要守住哪条不变量。
 
@@ -20,7 +20,7 @@ DSH 的会话事件是任务输入。`observeSession` 返回从零开始的连�
 
 ## 不变量
 
-以下不变量为 0.4.0 的实现约束。
+以下不变量为 0.4.1 的实现约束。
 
 1. 终态不会被后续快照或实时事件改成非终态。实例 `stop()` 后，旧请求、旧 timer、旧确认回调不能持久化任务。
 2. 快照按 `snapshotVersion` 和宿主事件末尾 `seq` 排序，`observedAt` 只负责 deadline。`acceptedAt` 用于区分“晚到的短旧快照”和“提交后发起的真实回滚”。同一进度的恢复基线可以提交。
@@ -39,4 +39,4 @@ DSH 的会话事件是任务输入。`observeSession` 返回从零开始的连�
 
 ## ADR 0001 迁移状态
 
-已迁移（0.4.0）：per-session `stateFor` 统一持有 `cursor`/`accepted`/`trackers`；监控游标走 `reduceCursor`，任务准入与结算走 `reduceTaskSnapshot`；`syncAll`、基线 `recordSnapshot`、实时 late admission 与审批失效都并入同一次 `commitBatch`；保存失败停写。旧的 `progressSeq`/`progressAt`/`deliveryCursor`、`pendingPatches`、`pendingSteerCompletions` 和后台写重试已删除。`session-reducer` 的全量影子路径只留在测试里作对照，不接生产。
+已迁移（0.4.1）：per-session `stateFor` 统一持有 `cursor`/`accepted`/`trackers`；监控游标走 `reduceCursor`，任务准入与结算走 `reduceTaskSnapshot`；`syncAll`、基线 `recordSnapshot`、实时 late admission 与审批失效都并入同一次 `commitBatch`；保存失败停写。旧的 `progressSeq`/`progressAt`/`deliveryCursor`、`pendingPatches`、`pendingSteerCompletions` 和后台写重试已删除。`session-reducer` 的全量影子路径只留在测试里作对照，不接生产。
